@@ -1,0 +1,45 @@
+[project]
+name = "llm-batch"
+version = "0.1.0"
+description = "Resumable runs of JSONL model requests on the OpenAI and Anthropic batch APIs, at batch prices."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "anthropic>=2.17,<3",
+    "openai>=3.65,<4",
+]
+
+[project.scripts]
+llm-batch = "llm_batch.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9,<10",
+    "pytest-cov>=7,<8",
+    "ruff>=0.14,<1",
+    "mypy>=1.18,<2",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.mypy]
+strict = true
+packages = ["llm_batch"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=llm_batch --cov-report=term-missing:skip-covered --cov-fail-under=95"
+filterwarnings = ["error"]
+
+[tool.coverage.report]
+exclude_also = ['if __name__ == "__main__":']
