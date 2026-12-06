@@ -1,0 +1,3 @@
+{"id": "review-1", "params": {"model": "claude-haiku-5-5", "max_tokens": 256, "messages": [{"role": "user", "content": "Classify the sentiment of this review as positive, negative or mixed, one word: The blender is loud but it crushes ice in seconds."}]}}
+{"id": "review-2", "params": {"model": "claude-haiku-5-5", "max_tokens": 256, "messages": [{"role": "user", "content": "Classify the sentiment of this review as positive, negative or mixed, one word: Arrived cracked and support never answered."}]}}
+{"id": "review-3", "params": {"model": "claude-haiku-5-5", "max_tokens": 256, "messages": [{"role": "user", "content": "Classify the sentiment of this review as positive, negative or mixed, one word: Best purchase this year."}]}}
