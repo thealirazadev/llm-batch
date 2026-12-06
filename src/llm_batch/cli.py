@@ -1,0 +1,126 @@
+"""llm-batch: run a JSONL file of model requests through a provider's batch API."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import anthropic
+import openai
+
+from llm_batch import requests
+from llm_batch.providers import AnthropicBatches, OpenAIBatches, Provider, SubmitRejected
+from llm_batch.runner import LostBatchError, run
+from llm_batch.store import Store
+
+EXIT_FAILURES = 1
+EXIT_USAGE = 2
+EXIT_RUNNING = 3
+EXIT_PROVIDER = 4
+
+
+def make_provider(name: str) -> Provider:
+    if name == "anthropic":
+        return AnthropicBatches(anthropic.Anthropic())
+    return OpenAIBatches(openai.OpenAI())
+
+
+def main(argv: Sequence[str] | None = None, provider: Provider | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="llm-batch", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    run_cmd = commands.add_parser("run", help="submit, collect and resubmit until done")
+    run_cmd.add_argument("input", type=Path, help='JSONL of {"id": ..., "params": {...}}')
+    run_cmd.add_argument("--provider", choices=["anthropic", "openai"], required=True)
+    run_cmd.add_argument("--state", type=Path, required=True, help="job state file (SQLite)")
+    run_cmd.add_argument("--out", type=Path, required=True, help="results JSONL, once done")
+    run_cmd.add_argument("--wait", action="store_true", help="poll until every request is done")
+    run_cmd.add_argument("--poll-seconds", type=float, default=60.0)
+    run_cmd.add_argument("--max-attempts", type=int, default=3)
+    run_cmd.add_argument(
+        "--resubmit-unknown",
+        action="store_true",
+        help="resend requests whose batch creation was interrupted and cannot be confirmed",
+    )
+
+    status_cmd = commands.add_parser("status", help="request counts and token usage")
+    status_cmd.add_argument("--state", type=Path, required=True)
+
+    args = parser.parse_args(argv)
+    if args.command == "status":
+        return _status(args.state)
+    if args.max_attempts < 1 or args.poll_seconds <= 0:
+        parser.error("--max-attempts must be at least 1 and --poll-seconds above 0")
+
+    try:
+        items = requests.load(args.input)
+        provider = provider or make_provider(args.provider)
+        provider.validate(items)
+    except requests.InputError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    store = Store(args.state)
+    try:
+        store.bind(provider.name, items)
+        done = run(
+            store,
+            provider,
+            args.max_attempts,
+            wait=args.wait,
+            poll_seconds=args.poll_seconds,
+            resubmit_unknown=args.resubmit_unknown,
+            on_progress=_print_counts,
+        )
+        if not done:
+            return EXIT_RUNNING
+        _write(args.out, store)
+        return EXIT_FAILURES if store.counts().get("failed") else 0
+    except (requests.InputError, SubmitRejected, LostBatchError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except (anthropic.APIError, openai.APIError) as exc:
+        print(f"error: {provider.name} did not answer ({exc}); rerun to continue", file=sys.stderr)
+        return EXIT_PROVIDER
+    finally:
+        store.close()
+
+
+def _print_counts(counts: dict[str, int]) -> None:
+    order = ("succeeded", "failed", "submitted", "submitting", "pending")
+    print(", ".join(f"{counts[k]} {k}" for k in order if counts.get(k)), file=sys.stderr)
+
+
+def _write(path: Path, store: Store) -> None:
+    """Write results in input order, atomically, so a reader never sees half a file."""
+    temp = path.with_name(path.name + ".tmp")
+    with temp.open("w", encoding="utf-8") as out:
+        for line in store.results():
+            out.write(json.dumps(line, ensure_ascii=False) + "\n")
+    os.replace(temp, path)
+
+
+def _status(path: Path) -> int:
+    if not path.exists():
+        print(f"error: no state file at {path}", file=sys.stderr)
+        return EXIT_USAGE
+    store = Store(path)
+    counts = store.counts()
+    tokens_in = tokens_out = 0
+    for line in store.results():
+        usage: dict[str, Any] = (line.get("response") or {}).get("usage") or {}
+        tokens_in += usage.get("input_tokens", usage.get("prompt_tokens", 0))
+        tokens_out += usage.get("output_tokens", usage.get("completion_tokens", 0))
+    store.close()
+    _print_counts(counts)
+    print(f"tokens: {tokens_in} in, {tokens_out} out", file=sys.stderr)
+    return 0 if not set(counts) & {"pending", "submitting", "submitted"} else EXIT_RUNNING
+
+
+if __name__ == "__main__":
+    sys.exit(main())
