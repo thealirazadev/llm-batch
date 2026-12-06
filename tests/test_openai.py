@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from llm_batch.cli import main
+from llm_batch.providers import OpenAIBatches
+from tests.conftest import WriteRequests, read_results
+from tests.fakes import FakeOpenAI, openai_http, openai_ok
+
+
+def args(inp: Path, tmp: Path, *extra: str) -> list[str]:
+    state, out = str(tmp / "job.db"), str(tmp / "out.jsonl")
+    return ["run", str(inp), "--provider", "openai", "--state", state, "--out", out, *extra]
+
+
+def chat(*ids: str) -> list[dict[str, Any]]:
+    params = {"model": "gpt-5-mini", "messages": [{"role": "user", "content": "hi"}]}
+    return [{"id": i, "params": params} for i in ids]
+
+
+def test_chat_requests_go_through_a_tagged_batch_file_and_come_back_in_order(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("b", "a"))
+
+    assert main(args(inp, tmp_path), provider) == 3
+    batch = fake.batches["batch_1"]
+    assert batch["endpoint"] == "/v1/chat/completions"
+    assert batch["metadata"]["llm_batch_tag"]
+    first = json.loads(fake.files[batch["input_file_id"]].decode().splitlines()[0])
+    assert first["custom_id"] == "b"
+    assert first["url"] == "/v1/chat/completions"
+
+    fake.finish()
+    assert main(args(inp, tmp_path), provider) == 0
+    results = read_results(tmp_path / "out.jsonl")
+    assert [r["id"] for r in results] == ["b", "a"]
+    assert results[0]["response"]["usage"]["prompt_tokens"] == 12
+
+
+def test_responses_api_requests_use_the_responses_endpoint(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    inp = write_requests([{"id": "a", "params": {"model": "gpt-5-mini", "input": "hi"}}])
+
+    main(args(inp, tmp_path), OpenAIBatches(fake.client()))
+
+    assert fake.batches["batch_1"]["endpoint"] == "/v1/responses"
+
+
+def test_one_job_cannot_mix_endpoints(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inp = write_requests([*chat("a"), {"id": "b", "params": {"model": "m", "input": "x"}}])
+
+    assert main(args(inp, tmp_path), OpenAIBatches(FakeOpenAI().client())) == 2
+    assert "one job uses one endpoint" in capsys.readouterr().err
+    assert not (tmp_path / "job.db").exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "final"),
+    [
+        (400, "invalid_value", "failed"),
+        (429, "rate_limit_exceeded", "pending"),
+        (500, "x", "pending"),
+    ],
+)
+def test_per_request_errors_are_retried_unless_resending_cannot_help(
+    tmp_path: Path, write_requests: WriteRequests, status: int, code: str, final: str
+) -> None:
+    def behavior(custom_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        if custom_id == "x":
+            return openai_http(custom_id, status, code)
+        return openai_ok(custom_id, body)
+
+    fake = FakeOpenAI(behavior)
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("ok", "x"))
+    main(args(inp, tmp_path), provider)
+    fake.finish()
+
+    main(args(inp, tmp_path), provider)
+
+    resent = len(fake.batches) == 2
+    assert resent == (final == "pending")
+    if not resent:
+        assert read_results(tmp_path / "out.jsonl")[1]["error"] == f"{code}: {code}"
+
+
+def test_requests_missing_from_an_expired_batch_are_resent(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI(lambda cid, body: openai_ok(cid, body) if cid == "a" else None)
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a", "b"))
+    main(args(inp, tmp_path), provider)
+    fake.finish("expired")
+
+    main(args(inp, tmp_path), provider)
+
+    resent = fake.files[fake.batches["batch_2"]["input_file_id"]].decode()
+    assert [json.loads(line)["custom_id"] for line in resent.splitlines()] == ["b"]
+
+
+@pytest.mark.parametrize(
+    ("code", "resent"), [("invalid_json_line", False), ("token_limit_exceeded", True)]
+)
+def test_a_rejected_batch_fails_its_requests_unless_the_limit_will_clear(
+    tmp_path: Path, write_requests: WriteRequests, code: str, resent: bool
+) -> None:
+    fake = FakeOpenAI()
+    fake.batch_errors = [{"code": code, "message": "rejected", "line": None, "param": None}]
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+    main(args(inp, tmp_path), provider)
+    fake.finish("failed")
+
+    code_ = main(args(inp, tmp_path), provider)
+
+    assert (len(fake.batches) == 2) == resent
+    if not resent:
+        assert code_ == 1
+        assert read_results(tmp_path / "out.jsonl")[0]["error"] == "batch rejected: rejected"
+
+
+def test_a_batch_created_just_before_a_crash_is_found_by_its_tag_not_paid_for_twice(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    real_submit = provider.submit
+
+    def submit_then_crash(requests: Any, tag: str) -> str:
+        real_submit(requests, tag)
+        raise KeyboardInterrupt
+
+    provider.submit = submit_then_crash  # type: ignore[method-assign]
+    inp = write_requests(chat("a"))
+    with pytest.raises(KeyboardInterrupt):
+        main(args(inp, tmp_path), provider)
+    provider.submit = real_submit  # type: ignore[method-assign]
+
+    fake.finish()
+    assert main(args(inp, tmp_path), provider) == 0
+    assert len(fake.batches) == 1
+
+
+def test_a_reservation_with_no_batch_behind_it_is_simply_resent(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    real_submit = provider.submit
+
+    def crash(requests: Any, tag: str) -> str:
+        raise KeyboardInterrupt
+
+    provider.submit = crash  # type: ignore[method-assign]
+    inp = write_requests(chat("a"))
+    with pytest.raises(KeyboardInterrupt):
+        main(args(inp, tmp_path), provider)
+    provider.submit = real_submit  # type: ignore[method-assign]
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
+def test_a_refused_create_leaves_the_job_ready_to_rerun(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.create_status = 400
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 2
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
+def test_a_server_error_on_create_is_left_for_the_next_run_to_look_up(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.create_status = 500
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 4
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
+def test_a_rerun_while_the_batch_runs_sends_nothing(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+    main(args(inp, tmp_path), provider)
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
+def test_the_search_for_a_lost_batch_stops_at_batches_older_than_the_reservation(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    old = {"status": "completed", "input_file_id": "f", "endpoint": "/v1/chat/completions"}
+    fake.batches["batch_old"] = old | {"metadata": {"llm_batch_tag": "x"}, "created_at": 1}
+    fake.batches["batch_new"] = old | {"metadata": None, "created_at": 2_000_000_000}
+
+    assert provider.find("1900000000-abc") is None
