@@ -136,8 +136,14 @@ class OpenAIBatches:
 
     def submit(self, requests: list[Request], tag: str) -> str:
         endpoint = _endpoint(requests[0])
+        # Written the way chunks() measured it (compact, raw UTF-8): escaped non-Latin text
+        # would double or triple a file sized to just fit under the cap.
         lines = "".join(
-            json.dumps({"custom_id": r.id, "method": "POST", "url": endpoint, "body": r.params})
+            json.dumps(
+                {"custom_id": r.id, "method": "POST", "url": endpoint, "body": r.params},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
             + "\n"
             for r in requests
         )

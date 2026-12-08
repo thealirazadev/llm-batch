@@ -221,3 +221,20 @@ def test_the_search_for_a_lost_batch_stops_at_batches_older_than_the_reservation
     fake.batches["batch_new"] = old | {"metadata": None, "created_at": 2_000_000_000}
 
     assert provider.find("1900000000-abc") is None
+
+
+def test_a_batch_file_of_non_latin_text_stays_under_the_byte_limit(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    provider.max_bytes = 3000
+    params = {"model": "gpt-5-mini", "messages": [{"role": "user", "content": "日本語" * 100}]}
+    inp = write_requests([{"id": i, "params": params} for i in ("a", "b", "c")])
+
+    main(args(inp, tmp_path), provider)
+
+    sizes = [len(fake.files[b["input_file_id"]]) for b in fake.batches.values()]
+    assert sizes and max(sizes) <= provider.max_bytes
+    first = json.loads(fake.files[fake.batches["batch_1"]["input_file_id"]].splitlines()[0])
+    assert first["body"] == params
