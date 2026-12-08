@@ -74,6 +74,11 @@ class AnthropicBatches:
         self.client = client
 
     def validate(self, requests: list[Request]) -> None:
+        # The client only notices missing credentials when a call is made, which for a new job
+        # is the create, after its requests were marked as sent.
+        client = self.client
+        if client.api_key is None and client.auth_token is None and client.credentials is None:
+            raise InputError("no Anthropic credentials: set ANTHROPIC_API_KEY")
         for r in requests:
             if not isinstance(r.params.get("max_tokens"), int):
                 raise InputError(f"request '{r.id}': Anthropic needs an integer 'max_tokens'")

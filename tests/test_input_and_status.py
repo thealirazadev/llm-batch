@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -142,3 +143,26 @@ def test_status_counts_tokens_read_from_and_written_to_the_prompt_cache_as_input
 
     assert main(["status", "--state", str(tmp_path / "job.db")]) == 0
     assert capsys.readouterr().err == "2 succeeded\ntokens: 420 in, 8 out\n"
+
+
+@pytest.mark.parametrize(("provider", "key"), [("anthropic", "ANTHROPIC"), ("openai", "OPENAI")])
+def test_a_missing_api_key_is_reported_before_any_request_is_reserved(
+    tmp_path: Path,
+    write_requests: WriteRequests,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    key: str,
+) -> None:
+    # Anthropic's client only notices at the first call, after requests were marked as sent,
+    # and the next run would then stop as if a batch had been lost.
+    for name in list(os.environ):
+        if name.startswith(key):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(tmp_path))  # no saved profile either
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    inp = write_requests([{"id": "a", "params": anthropic_params()}])
+
+    assert main(run_args(inp, tmp_path, provider)) == 2
+    assert f"{key}_API_KEY" in capsys.readouterr().err
+    assert not (tmp_path / "job.db").exists()

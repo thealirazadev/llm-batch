@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A run with no API key exits 2 with a message before anything is reserved. On Anthropic it
+  crashed at the first create, and the next run then stopped as if a batch had been lost.
 - `status` counts Anthropic prompt cache writes and reads as input tokens; it reported only
   the uncached part.
 - `NaN` and `Infinity` in a request body are refused as bad input. They are not JSON, and the

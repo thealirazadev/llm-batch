@@ -64,7 +64,8 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
         # Refuse a request no batch can hold before it joins the state file, which never lets a
         # request be taken out again.
         list(requests.chunks(items, provider.max_requests, provider.max_bytes))
-    except requests.InputError as exc:
+    except (requests.InputError, anthropic.AnthropicError, openai.OpenAIError) as exc:
+        # The SDK errors here come from building a client without credentials.
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
 
