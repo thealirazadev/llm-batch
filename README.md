@@ -52,9 +52,10 @@ own response body or the reason it failed:
 - **Edited inputs.** A state file belongs to one input: a request whose body changed, or one
   that disappeared, is an error, because its result belongs to the old body. New requests
   appended to the file are picked up on the next run.
-- **Bad input.** The file is checked line by line before anything is sent: valid JSON, ids of
-  1 to 64 letters, digits, `_` or `-` (Anthropic's rule, applied to both so a file works with
-  either), no duplicates, a model, no streaming, and `max_tokens` and `messages` for Anthropic.
+- **Bad input.** The file is checked line by line before anything is sent: valid JSON (no
+  `NaN` or `Infinity`), ids of 1 to 64 letters, digits, `_` or `-` (Anthropic's rule, applied
+  to both so a file works with either), no duplicates, a model, no streaming, and `max_tokens`
+  and `messages` for Anthropic.
 
 `llm-batch status --state reviews.db` prints the request counts and the input and output tokens
 of the requests that succeeded.

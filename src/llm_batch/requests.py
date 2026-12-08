@@ -42,9 +42,11 @@ def load(path: Path) -> list[Request]:
             if not line.strip():
                 continue
             try:
-                data = json.loads(line)
+                data = json.loads(line, parse_constant=_not_a_number)
             except json.JSONDecodeError as exc:
                 raise InputError(f"line {number}: not valid JSON ({exc.msg})") from None
+            except InputError as exc:
+                raise InputError(f"line {number}: {exc}") from None
             if not isinstance(data, dict):
                 raise InputError(f"line {number}: expected an object with 'id' and 'params'")
             rid, params = data.get("id"), data.get("params")
@@ -61,6 +63,12 @@ def load(path: Path) -> list[Request]:
     if not requests:
         raise InputError(f"{path} has no requests")
     return requests
+
+
+def _not_a_number(name: str) -> Any:
+    # Python reads NaN and Infinity, but they are not JSON: the SDKs refuse to send them, which
+    # would happen only after the request was reserved for a batch.
+    raise InputError(f"{name} is not a JSON number")
 
 
 def chunks(

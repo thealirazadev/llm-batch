@@ -33,6 +33,12 @@ def run_args(inp: Path, tmp: Path, provider: str = "anthropic") -> list[str]:
         ),
         ('{"id": "a", "params": {"model": "m", "messages": []}}\n', "integer 'max_tokens'"),
         ('{"id": "a", "params": {"model": "m", "max_tokens": 1}}\n', "a 'messages' list"),
+        # The SDKs refuse to send these (they are not JSON), after the request was reserved.
+        (
+            '{"id": "a", "params": {"model": "m", "max_tokens": 9, "temperature": NaN}}\n',
+            "line 1: NaN is not a JSON number",
+        ),
+        ('{"id": "a", "params": {"model": "m", "x": [-Infinity]}}\n', "-Infinity is not"),
     ],
 )
 def test_bad_input_is_reported_by_line_before_anything_is_sent(
