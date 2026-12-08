@@ -262,3 +262,22 @@ def test_a_second_run_on_the_same_job_waits_its_turn_instead_of_sending_twice(
     assert len(fake.batches) == 1
     fake.finish()
     assert main(args(inp, tmp_path), OpenAIBatches(fake.client())) == 0
+
+
+def test_requests_for_different_models_go_out_in_separate_batches(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    # OpenAI fails a whole batch whose input file names more than one model.
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    other = {"model": "gpt-5", "messages": [{"role": "user", "content": "hi"}]}
+    inp = write_requests([*chat("a"), {"id": "b", "params": other}, *chat("c")])
+
+    assert main(args(inp, tmp_path), provider) == 3
+
+    files = [fake.files[b["input_file_id"]].decode() for b in fake.batches.values()]
+    models = [{json.loads(line)["body"]["model"] for line in f.splitlines()} for f in files]
+    assert models == [{"gpt-5-mini"}, {"gpt-5"}]
+    fake.finish()
+    assert main(args(inp, tmp_path), provider) == 0
+    assert [r["id"] for r in read_results(tmp_path / "out.jsonl")] == ["a", "b", "c"]

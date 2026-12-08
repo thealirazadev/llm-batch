@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- OpenAI jobs that name more than one model send one batch per model. OpenAI fails a whole
+  batch whose file mixes models, which failed every request in it for good.
 - A run takes an exclusive lock on the job, so overlapping runs (cron) cannot send the same
   requests twice; the second exits 3.
 - A request too large for any batch is refused before the state file or any batch is created.

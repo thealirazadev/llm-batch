@@ -46,8 +46,9 @@ own response body or the reason it failed:
   even if the process dies), so a cron run that starts while another is still going exits 3
   without sending anything. `status` does not take the lock.
 - **Provider limits.** Requests are split into batches under each provider's request and size
-  caps (Anthropic 100,000 requests or 256 MB, OpenAI 50,000 or 200 MB), with some headroom. A
-  request too large for any batch is refused before anything is sent.
+  caps (Anthropic 100,000 requests or 256 MB, OpenAI 50,000 or 200 MB), with some headroom.
+  OpenAI takes one model per batch, so an OpenAI job that names several models sends one batch
+  per model. A request too large for any batch is refused before anything is sent.
 - **Edited inputs.** A state file belongs to one input: a request whose body changed, or one
   that disappeared, is an error, because its result belongs to the old body. New requests
   appended to the file are picked up on the next run.

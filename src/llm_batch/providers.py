@@ -43,6 +43,8 @@ class Provider(Protocol):
     max_bytes: int
     # True when find() can prove a reserved batch was never created, so it is safe to resend.
     finds_lost_batches: bool
+    # True when one batch may only hold requests for a single model.
+    one_model_per_batch: bool
 
     def validate(self, requests: list[Request]) -> None: ...
     def submit(self, requests: list[Request], tag: str) -> str: ...
@@ -66,6 +68,7 @@ class AnthropicBatches:
     max_requests = 100_000
     max_bytes = 250 * 1024 * 1024  # documented cap is 256 MB
     finds_lost_batches = False  # batches carry no metadata to search by
+    one_model_per_batch = False
 
     def __init__(self, client: anthropic.Anthropic) -> None:
         self.client = client
@@ -122,6 +125,7 @@ class OpenAIBatches:
     max_requests = 50_000
     max_bytes = 190 * 1024 * 1024  # documented cap is 200 MB per input file
     finds_lost_batches = True  # each batch is tagged in its metadata
+    one_model_per_batch = True  # a file naming two models fails validation as a whole
 
     def __init__(self, client: openai.OpenAI) -> None:
         self.client = client

@@ -7,10 +7,10 @@ batch id is the one place work could be paid for twice, so that gap is closed ex
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 from llm_batch.providers import Provider, SubmitRejected, new_tag
-from llm_batch.requests import chunks
+from llm_batch.requests import Request, chunks
 from llm_batch.store import Store
 
 
@@ -26,7 +26,7 @@ def step(
         settled = provider.check(batch_id)
         if settled is not None:
             store.settle(batch_id, settled.outcomes, settled.unreported, max_attempts)
-    for group in chunks(store.pending(), provider.max_requests, provider.max_bytes):
+    for group in _groups(store.pending(), provider):
         tag = new_tag()
         store.reserve([r.id for r in group], tag)
         try:
@@ -56,6 +56,16 @@ def run(
             return store.done()
         sleep(poll_seconds)
         resubmit_unknown = False  # only ever applies to what was stranded before this run
+
+
+def _groups(pending: list[Request], provider: Provider) -> Iterator[list[Request]]:
+    """Batches to send, in input order; one model per batch where the provider requires it."""
+    by_model: dict[str, list[Request]] = {}
+    for request in pending:
+        key = request.params["model"] if provider.one_model_per_batch else ""
+        by_model.setdefault(key, []).append(request)
+    for requests in by_model.values():
+        yield from chunks(requests, provider.max_requests, provider.max_bytes)
 
 
 def _recover(store: Store, provider: Provider, resubmit_unknown: bool) -> None:
