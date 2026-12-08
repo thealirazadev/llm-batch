@@ -220,3 +220,19 @@ def test_create_is_never_retried_by_the_sdk(tmp_path: Path, write_requests: Writ
     )
     assert main(args(write_requests(rows("a")), tmp_path), AnthropicBatches(client)) == 4
     assert calls == ["POST"]
+
+
+def test_a_request_too_large_for_any_batch_is_refused_before_anything_is_sent(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeAnthropic()
+    provider = AnthropicBatches(fake.client())
+    provider.max_bytes = 2000
+    inp = write_requests(
+        [*rows("a"), {"id": "big", "params": anthropic_params("x" * 3000)}, *rows("c")]
+    )
+
+    assert main(args(inp, tmp_path), provider) == 2
+    assert "'big' alone is larger than one batch allows" in capsys.readouterr().err
+    assert fake.batches == {}
+    assert not (tmp_path / "job.db").exists()

@@ -61,6 +61,9 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
         items = requests.load(args.input)
         provider = provider or make_provider(args.provider)
         provider.validate(items)
+        # Refuse a request no batch can hold before it joins the state file, which never lets a
+        # request be taken out again.
+        list(requests.chunks(items, provider.max_requests, provider.max_bytes))
     except requests.InputError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
