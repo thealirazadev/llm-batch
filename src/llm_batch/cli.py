@@ -126,8 +126,18 @@ def _status(path: Path) -> int:
     tokens_in = tokens_out = 0
     for line in store.results():
         usage: dict[str, Any] = (line.get("response") or {}).get("usage") or {}
-        tokens_in += usage.get("input_tokens", usage.get("prompt_tokens", 0))
-        tokens_out += usage.get("output_tokens", usage.get("completion_tokens", 0))
+        # Anthropic counts cache writes and reads apart from input_tokens; OpenAI's input
+        # figure already includes its cached tokens. Any field may be missing or null.
+        tokens_in += sum(
+            usage.get(key) or 0
+            for key in (
+                "input_tokens",
+                "prompt_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            )
+        )
+        tokens_out += (usage.get("output_tokens") or 0) + (usage.get("completion_tokens") or 0)
     store.close()
     _print_counts(counts)
     print(f"tokens: {tokens_in} in, {tokens_out} out", file=sys.stderr)

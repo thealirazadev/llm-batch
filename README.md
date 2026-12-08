@@ -58,7 +58,7 @@ own response body or the reason it failed:
   and `messages` for Anthropic.
 
 `llm-batch status --state reviews.db` prints the request counts and the input and output tokens
-of the requests that succeeded.
+of the requests that succeeded. Input includes tokens written to and read from the prompt cache.
 
 Exit codes: 0 done and all succeeded, 1 done with failures, 2 bad input or a refused batch,
 3 still running (or another run holds the job), 4 the provider did not answer (rerun to continue).

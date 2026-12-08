@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -8,7 +9,7 @@ from llm_batch.cli import main
 from llm_batch.providers import AnthropicBatches, OpenAIBatches
 from llm_batch.requests import InputError, Request, chunks
 from tests.conftest import WriteRequests, anthropic_params
-from tests.fakes import FakeAnthropic, FakeOpenAI
+from tests.fakes import FakeAnthropic, FakeOpenAI, anthropic_ok
 
 
 def run_args(inp: Path, tmp: Path, provider: str = "anthropic") -> list[str]:
@@ -115,3 +116,29 @@ def test_the_default_providers_read_their_keys_from_the_environment(
     monkeypatch.setenv("OPENAI_API_KEY", "k")
     assert make_provider("anthropic").name == "anthropic"
     assert make_provider("openai").name == "openai"
+
+
+def test_status_counts_tokens_read_from_and_written_to_the_prompt_cache_as_input(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Anthropic's input_tokens leaves out cached tokens; a cache field may also come back null.
+    def cached(custom_id: str, params: dict[str, Any]) -> dict[str, Any]:
+        result = anthropic_ok(custom_id, params)
+        result["message"]["usage"] = {
+            "input_tokens": 10,
+            "output_tokens": 4,
+            "cache_creation_input_tokens": 200 if custom_id == "a" else None,
+            "cache_read_input_tokens": 0 if custom_id == "a" else 200,
+        }
+        return result
+
+    fake = FakeAnthropic(cached)
+    provider = AnthropicBatches(fake.client())
+    inp = write_requests([{"id": i, "params": anthropic_params()} for i in "ab"])
+    main(run_args(inp, tmp_path), provider)
+    fake.finish()
+    main(run_args(inp, tmp_path), provider)
+    capsys.readouterr()
+
+    assert main(["status", "--state", str(tmp_path / "job.db")]) == 0
+    assert capsys.readouterr().err == "2 succeeded\ntokens: 420 in, 8 out\n"
