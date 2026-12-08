@@ -281,3 +281,104 @@ def test_requests_for_different_models_go_out_in_separate_batches(
     fake.finish()
     assert main(args(inp, tmp_path), provider) == 0
     assert [r["id"] for r in read_results(tmp_path / "out.jsonl")] == ["a", "b", "c"]
+
+
+def queued_tokens(*ids: str) -> int:
+    from llm_batch.requests import Request, estimated_tokens
+
+    return sum(
+        estimated_tokens(Request(i, r["params"])) for i, r in zip(ids, chat(*ids), strict=True)
+    )
+
+
+def batch_ids(fake: FakeOpenAI, batch_id: str) -> list[str]:
+    lines = fake.files[fake.batches[batch_id]["input_file_id"]].decode().splitlines()
+    return [json.loads(line)["custom_id"] for line in lines]
+
+
+def test_batches_are_sized_to_the_token_budget_and_wait_for_room_in_the_queue(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    # OpenAI caps the input tokens queued per model across all of an org's batches.
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a", "b", "c", "d", "e"))
+    budget = ["--max-queued-tokens", str(queued_tokens("a", "b"))]
+
+    assert main(args(inp, tmp_path, *budget), provider) == 3
+    assert [batch_ids(fake, b) for b in fake.batches] == [["a", "b"]]
+    assert main(args(inp, tmp_path, *budget), provider) == 3
+    assert len(fake.batches) == 1  # no room until the first batch finishes
+
+    fake.finish()
+    assert main(args(inp, tmp_path, *budget), provider) == 3
+    assert [batch_ids(fake, b) for b in fake.batches][1:] == [["c", "d"]]
+    fake.finish()
+    main(args(inp, tmp_path, *budget), provider)
+    fake.finish()
+    assert main(args(inp, tmp_path, *budget), provider) == 0
+    assert [batch_ids(fake, b) for b in fake.batches][2:] == [["e"]]
+
+
+def test_no_token_budget_sends_everything_at_once(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    inp = write_requests(chat("a", "b", "c"))
+
+    main(args(inp, tmp_path, "--max-queued-tokens", "0"), OpenAIBatches(fake.client()))
+
+    assert [batch_ids(fake, b) for b in fake.batches] == [["a", "b", "c"]]
+
+
+def test_a_batch_over_the_token_limit_is_split_without_using_up_attempts(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a", "b", "c", "d"))
+    main(args(inp, tmp_path, "--max-attempts", "1"), provider)
+    fake.batch_errors = [{"code": "token_limit_exceeded", "message": "too many", "line": None}]
+    fake.finish("failed")
+
+    assert main(args(inp, tmp_path, "--max-attempts", "1"), provider) == 3
+
+    fake.batch_errors = []
+    assert [batch_ids(fake, b) for b in fake.batches][1:] == [["a", "b"]]
+    fake.finish()
+    main(args(inp, tmp_path, "--max-attempts", "1"), provider)
+    assert [batch_ids(fake, b) for b in fake.batches][2:] == [["c", "d"]]
+    fake.finish()
+    assert main(args(inp, tmp_path, "--max-attempts", "1"), provider) == 0
+
+
+def test_a_token_limit_that_never_clears_ends_in_failure_instead_of_looping(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.batch_errors = [{"code": "token_limit_exceeded", "message": "too many", "line": None}]
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat(*"abcdefgh"))
+
+    codes = []
+    for _ in range(40):
+        codes.append(main(args(inp, tmp_path, "--max-attempts", "2"), provider))
+        if codes[-1] != 3:
+            break
+        fake.finish("failed")
+
+    assert codes[-1] == 1
+    results = read_results(tmp_path / "out.jsonl")
+    assert {r["status"] for r in results} == {"failed"}
+    assert results[0]["error"] == "gave up after 2 attempt(s): batch rejected: too many"
+    # Split down to one request a batch, then two attempts each.
+    assert len(fake.batches) < 40
+
+
+def test_the_token_budget_must_not_be_negative(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    inp = write_requests(chat("a"))
+    with pytest.raises(SystemExit) as exit_:
+        main(args(inp, tmp_path, "--max-queued-tokens", "-1"), OpenAIBatches(FakeOpenAI().client()))
+    assert exit_.value.code == 2

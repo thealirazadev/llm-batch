@@ -170,6 +170,42 @@ class Store:
                 (tag,),
             )
 
+    def batch(self, batch_id: str) -> list[Request]:
+        """The requests still waiting on ``batch_id``."""
+        rows = self.db.execute(
+            "SELECT id, params FROM items WHERE batch_id = ? AND status = 'submitted' ORDER BY seq",
+            (batch_id,),
+        )
+        return [Request(rid, json.loads(params)) for rid, params in rows]
+
+    def queued(self) -> list[Request]:
+        """Every request in a batch that has not finished."""
+        rows = self.db.execute("SELECT id, params FROM items WHERE status = 'submitted'")
+        return [Request(rid, json.loads(params)) for rid, params in rows]
+
+    def requeue(self, batch_id: str) -> None:
+        """Put a batch the provider refused back in the queue, without counting the attempt."""
+        with self._tx():
+            self.db.execute(
+                "UPDATE items SET status = 'pending', tag = NULL, batch_id = NULL,"
+                " attempts = attempts - 1 WHERE batch_id = ? AND status = 'submitted'",
+                (batch_id,),
+            )
+
+    def token_budget(self, key: str) -> int | None:
+        """The queued-token budget this job has learned for a model, if a batch was refused."""
+        row = self.db.execute("SELECT value FROM meta WHERE key = ?", (_budget_key(key),))
+        found = row.fetchone()
+        return int(found[0]) if found else None
+
+    def lower_token_budget(self, key: str, tokens: int) -> None:
+        with self._tx():
+            known = self.token_budget(key)
+            if known is None or tokens < known:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO meta VALUES (?, ?)", (_budget_key(key), str(tokens))
+                )
+
     def open_batches(self) -> list[str]:
         rows = self.db.execute(
             "SELECT DISTINCT batch_id FROM items WHERE status = 'submitted' ORDER BY batch_id"
@@ -229,3 +265,7 @@ class Store:
             self.db.execute("ROLLBACK")
             raise
         self.db.execute("COMMIT")
+
+
+def _budget_key(model: str) -> str:
+    return f"token_budget:{model}"

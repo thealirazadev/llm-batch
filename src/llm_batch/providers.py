@@ -35,6 +35,8 @@ class Settled:
     unreported: Outcome = field(
         default_factory=lambda: Outcome("retry", error="missing from the batch results")
     )
+    # The whole batch was refused because it would pass the provider's queued-token limit.
+    over_token_limit: bool = False
 
 
 class Provider(Protocol):
@@ -45,6 +47,8 @@ class Provider(Protocol):
     finds_lost_batches: bool
     # True when one batch may only hold requests for a single model.
     one_model_per_batch: bool
+    # True when the provider limits the input tokens queued per model across all batches.
+    limits_queued_tokens: bool
 
     def validate(self, requests: list[Request]) -> None: ...
     def submit(self, requests: list[Request], tag: str) -> str: ...
@@ -69,6 +73,7 @@ class AnthropicBatches:
     max_bytes = 250 * 1024 * 1024  # documented cap is 256 MB
     finds_lost_batches = False  # batches carry no metadata to search by
     one_model_per_batch = False
+    limits_queued_tokens = False
 
     def __init__(self, client: anthropic.Anthropic) -> None:
         self.client = client
@@ -131,6 +136,7 @@ class OpenAIBatches:
     max_bytes = 190 * 1024 * 1024  # documented cap is 200 MB per input file
     finds_lost_batches = True  # each batch is tagged in its metadata
     one_model_per_batch = True  # a file naming two models fails validation as a whole
+    limits_queued_tokens = True  # the org's "enqueued tokens" limit, per model
 
     def __init__(self, client: openai.OpenAI) -> None:
         self.client = client
@@ -190,9 +196,11 @@ class OpenAIBatches:
             errors = batch.errors.data if batch.errors and batch.errors.data else []
             first = errors[0] if errors else None
             reason = first.message if first and first.message else "no reason given"
-            # The org's enqueued-token limit clears as other batches finish.
-            kind: Kind = "retry" if first and first.code == "token_limit_exceeded" else "failed"
-            return Settled({}, Outcome(kind, error=f"batch rejected: {reason}"))
+            # The org's enqueued-token limit clears as other batches finish, and a smaller
+            # batch may fit under it.
+            over = bool(first and first.code == "token_limit_exceeded")
+            kind: Kind = "retry" if over else "failed"
+            return Settled({}, Outcome(kind, error=f"batch rejected: {reason}"), over)
         outcomes: dict[str, Outcome] = {}
         for file_id in (batch.output_file_id, batch.error_file_id):
             if file_id:

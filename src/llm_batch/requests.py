@@ -71,23 +71,43 @@ def _not_a_number(name: str) -> Any:
     raise InputError(f"{name} is not a JSON number")
 
 
-def chunks(
-    items: list[Request], max_requests: int, max_bytes: int, line_bytes: int = 200
-) -> Iterator[list[Request]]:
-    """Group requests in order so no group passes either limit.
+def estimated_tokens(request: Request) -> int:
+    """A deliberately high guess at a request's input tokens: one for every three bytes of body.
 
-    ``line_bytes`` covers the per-line wrapper a provider adds around each body.
+    English text runs about four bytes a token and CJK text about three, so the real count
+    comes in under it. Images are counted by their encoded size, far above what they cost.
+    """
+    return -(-len(request.body.encode()) // 3)
+
+
+def chunks(
+    items: list[Request],
+    max_requests: int,
+    max_bytes: int,
+    line_bytes: int = 200,
+    max_tokens: int | None = None,
+) -> Iterator[list[Request]]:
+    """Group requests in order so no group passes any limit.
+
+    ``line_bytes`` covers the per-line wrapper a provider adds around each body. A request whose
+    estimated tokens alone pass ``max_tokens`` goes in a group of its own.
     """
     group: list[Request] = []
-    size = 0
+    size = tokens = 0
     for item in items:
         need = len(item.body.encode()) + line_bytes
         if need > max_bytes:
             raise InputError(f"request '{item.id}' alone is larger than one batch allows")
-        if group and (len(group) == max_requests or size + need > max_bytes):
+        weight = estimated_tokens(item) if max_tokens is not None else 0
+        if group and (
+            len(group) == max_requests
+            or size + need > max_bytes
+            or (max_tokens is not None and tokens + weight > max_tokens)
+        ):
             yield group
-            group, size = [], 0
+            group, size, tokens = [], 0, 0
         group.append(item)
         size += need
+        tokens += weight
     if group:
         yield group

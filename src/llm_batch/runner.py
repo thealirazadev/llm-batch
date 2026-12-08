@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 
 from llm_batch.providers import Provider, SubmitRejected, new_tag
-from llm_batch.requests import Request, chunks
+from llm_batch.requests import Request, chunks, estimated_tokens
 from llm_batch.store import Store
 
 
@@ -19,14 +19,24 @@ class LostBatchError(RuntimeError):
 
 
 def step(
-    store: Store, provider: Provider, max_attempts: int, resubmit_unknown: bool = False
+    store: Store,
+    provider: Provider,
+    max_attempts: int,
+    resubmit_unknown: bool = False,
+    max_queued_tokens: int | None = None,
 ) -> None:
+    """One pass. ``max_queued_tokens`` caps the estimated input tokens this job keeps queued
+    per model, where the provider limits them (None for no cap)."""
     _recover(store, provider, resubmit_unknown)
     for batch_id in store.open_batches():
         settled = provider.check(batch_id)
-        if settled is not None:
-            store.settle(batch_id, settled.outcomes, settled.unreported, max_attempts)
-    for group in _groups(store.pending(), provider):
+        if settled is None:
+            continue
+        if settled.over_token_limit and _split(store, provider, batch_id):
+            continue
+        store.settle(batch_id, settled.outcomes, settled.unreported, max_attempts)
+    budget = max_queued_tokens if provider.limits_queued_tokens else None
+    for group in _groups(store, provider, budget):
         tag = new_tag()
         store.reserve([r.id for r in group], tag)
         try:
@@ -45,12 +55,13 @@ def run(
     wait: bool,
     poll_seconds: float,
     resubmit_unknown: bool = False,
+    max_queued_tokens: int | None = None,
     sleep: Callable[[float], None] = time.sleep,
     on_progress: Callable[[dict[str, int]], None] = lambda counts: None,
 ) -> bool:
     """Step until the job is done, or once when not waiting. Returns whether it is done."""
     while True:
-        step(store, provider, max_attempts, resubmit_unknown)
+        step(store, provider, max_attempts, resubmit_unknown, max_queued_tokens)
         on_progress(store.counts())
         if store.done() or not wait:
             return store.done()
@@ -58,14 +69,59 @@ def run(
         resubmit_unknown = False  # only ever applies to what was stranded before this run
 
 
-def _groups(pending: list[Request], provider: Provider) -> Iterator[list[Request]]:
-    """Batches to send, in input order; one model per batch where the provider requires it."""
+def _key(request: Request, provider: Provider) -> str:
+    return str(request.params["model"]) if provider.one_model_per_batch else ""
+
+
+def _groups(store: Store, provider: Provider, budget: int | None) -> Iterator[list[Request]]:
+    """Batches to send, in input order; one model per batch where the provider requires it.
+
+    Under a token budget, a model's batches go out only while the job's queued tokens for that
+    model stay within it; the rest wait for a later pass. With nothing queued, one batch always
+    goes, even if a single request is estimated above the budget.
+    """
     by_model: dict[str, list[Request]] = {}
-    for request in pending:
-        key = request.params["model"] if provider.one_model_per_batch else ""
-        by_model.setdefault(key, []).append(request)
-    for requests in by_model.values():
-        yield from chunks(requests, provider.max_requests, provider.max_bytes)
+    for request in store.pending():
+        by_model.setdefault(_key(request, provider), []).append(request)
+    queued: dict[str, int] = {}
+    if by_model and provider.limits_queued_tokens:
+        for request in store.queued():
+            key = _key(request, provider)
+            queued[key] = queued.get(key, 0) + estimated_tokens(request)
+    for key, requests in by_model.items():
+        learned = store.token_budget(key) if provider.limits_queued_tokens else None
+        limits = [b for b in (budget, learned) if b is not None]
+        if not limits:
+            yield from chunks(requests, provider.max_requests, provider.max_bytes)
+            continue
+        limit, used = min(limits), queued.get(key, 0)
+        while requests:
+            room = limit - used
+            group = next(
+                chunks(requests, provider.max_requests, provider.max_bytes, max_tokens=room)
+            )
+            tokens = sum(estimated_tokens(r) for r in group)
+            if used and tokens > room:
+                break
+            yield group
+            used += tokens
+            requests = requests[len(group) :]
+
+
+def _split(store: Store, provider: Provider, batch_id: str) -> bool:
+    """Send a batch refused for the queued-token limit again in smaller pieces.
+
+    The job's budget for that model drops to half the refused batch, and its requests go back
+    in the queue without counting the attempt. A batch of one request cannot be split; it is
+    settled as a retry like any other, so a limit that never clears ends in failure, not a loop.
+    """
+    requests = store.batch(batch_id)
+    if len(requests) < 2:
+        return False
+    tokens = sum(estimated_tokens(r) for r in requests)
+    store.lower_token_budget(_key(requests[0], provider), max(1, tokens // 2))
+    store.requeue(batch_id)
+    return True
 
 
 def _recover(store: Store, provider: Provider, resubmit_unknown: bool) -> None:

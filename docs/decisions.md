@@ -52,3 +52,21 @@ submission, release them and send them again. A run therefore takes an exclusive
 next to the state file and gives up at once (exit 3) if another run holds it. An OS lock rather
 than a row in the database, because the OS drops it when the process dies, so a crashed run
 never leaves the job locked. Reading counts with `status` takes no lock.
+
+## 8. OpenAI batches are sized and paced by an estimated token budget
+
+OpenAI limits the input tokens an organization may have queued per model, across all its
+batches, and refuses a batch that would pass it (`token_limit_exceeded`). Resending the same
+batch on each poll used up `--max-attempts` in minutes, and a large job on a low usage tier
+failed for good. Not counting those refusals instead would loop forever when the limit never
+clears. So the job keeps its own queued tokens under a budget, `--max-queued-tokens`: batches
+are cut to fit, and further batches wait until earlier ones finish. Token counts are estimated
+from body size (a byte count over three, above the real count for text) to avoid a tokenizer
+dependency and per-model rules. The default of 1,000,000 fits the smaller tiers' limits for
+most models; a high tier can raise it or set 0 for no cap, at the cost of the old behaviour.
+
+When OpenAI refuses a batch anyway (other jobs share the limit, or the budget is set too high),
+the job's budget for that model drops to half the refused batch, recorded in the state file,
+and its requests go back without counting the attempt, so the next pass sends smaller
+batches. Each such split at least halves the budget, so it happens a bounded number of times;
+a refused batch of one request is a normal retry and counts toward `--max-attempts`.

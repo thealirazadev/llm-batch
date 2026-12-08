@@ -49,6 +49,17 @@ own response body or the reason it failed:
   caps (Anthropic 100,000 requests or 256 MB, OpenAI 50,000 or 200 MB), with some headroom.
   OpenAI takes one model per batch, so an OpenAI job that names several models sends one batch
   per model. A request too large for any batch is refused before anything is sent.
+- **OpenAI's queued-token limit.** OpenAI refuses a whole batch when the input tokens queued
+  for one model across all your batches would pass your organization's "enqueued tokens"
+  limit, which is low on the smaller usage tiers. So an OpenAI job keeps at most
+  `--max-queued-tokens` (1,000,000 by default) estimated input tokens queued per model:
+  batches are sized to fit, and the rest go out as earlier batches finish. The estimate is one
+  token per three bytes of request body, which is above the real count for text (images
+  count by their encoded size, far above their real cost). Set it to the limit shown on your
+  OpenAI limits page, or `0` for no cap. If OpenAI still refuses a batch for this reason, the
+  job halves its budget for that model (kept in the state file) and sends the batch again in
+  smaller pieces without counting an attempt; a batch of one request that is refused counts
+  as an attempt, so a limit that never clears ends in failure rather than a loop.
 - **Edited inputs.** A state file belongs to one input: a request whose body changed, or one
   that disappeared, is an error, because its result belongs to the old body. New requests
   appended to the file are picked up on the next run.

@@ -23,6 +23,9 @@ EXIT_USAGE = 2
 EXIT_RUNNING = 3
 EXIT_PROVIDER = 4
 
+# Low enough for the smaller OpenAI usage tiers' enqueued-token limits on most models.
+DEFAULT_QUEUED_TOKENS = 1_000_000
+
 
 def make_provider(name: str) -> Provider:
     if name == "anthropic":
@@ -43,6 +46,13 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
     run_cmd.add_argument("--poll-seconds", type=float, default=60.0)
     run_cmd.add_argument("--max-attempts", type=int, default=3)
     run_cmd.add_argument(
+        "--max-queued-tokens",
+        type=int,
+        default=DEFAULT_QUEUED_TOKENS,
+        help="OpenAI: most estimated input tokens the job keeps queued per model, which also "
+        f"caps each batch (default {DEFAULT_QUEUED_TOKENS:,}; 0 for no cap)",
+    )
+    run_cmd.add_argument(
         "--resubmit-unknown",
         action="store_true",
         help="resend requests whose batch creation was interrupted and cannot be confirmed",
@@ -56,6 +66,8 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
         return _status(args.state)
     if args.max_attempts < 1 or args.poll_seconds <= 0:
         parser.error("--max-attempts must be at least 1 and --poll-seconds above 0")
+    if args.max_queued_tokens < 0:
+        parser.error("--max-queued-tokens must be 0 (no cap) or more")
 
     try:
         items = requests.load(args.input)
@@ -88,6 +100,7 @@ def _run(args: argparse.Namespace, items: list[requests.Request], provider: Prov
             wait=args.wait,
             poll_seconds=args.poll_seconds,
             resubmit_unknown=args.resubmit_unknown,
+            max_queued_tokens=args.max_queued_tokens or None,
             on_progress=_print_counts,
         )
         if not done:

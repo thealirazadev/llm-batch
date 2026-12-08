@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- OpenAI jobs keep at most `--max-queued-tokens` (default 1,000,000, `0` for no cap) estimated
+  input tokens queued per model, sizing batches to fit and sending the rest as earlier
+  batches finish. A batch refused for OpenAI's enqueued-token limit is split in half without
+  counting an attempt, instead of being resent whole until `--max-attempts` ran out. Jobs on
+  high usage tiers that relied on sending everything at once can pass a higher value or `0`.
 - A run with no API key exits 2 with a message before anything is reserved. On Anthropic it
   crashed at the first create, and the next run then stopped as if a batch had been lost.
 - `status` counts Anthropic prompt cache writes and reads as input tokens; it reported only
