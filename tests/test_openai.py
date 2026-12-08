@@ -238,3 +238,27 @@ def test_a_batch_file_of_non_latin_text_stays_under_the_byte_limit(
     assert sizes and max(sizes) <= provider.max_bytes
     first = json.loads(fake.files[fake.batches["batch_1"]["input_file_id"]].splitlines()[0])
     assert first["body"] == params
+
+
+def test_a_second_run_on_the_same_job_waits_its_turn_instead_of_sending_twice(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    real_submit = provider.submit
+    inp = write_requests(chat("a"))
+    overlapping: list[int] = []
+
+    def submit_while_another_run_starts(requests: Any, tag: str) -> str:
+        # A cron run that starts while this one is still creating its batch.
+        overlapping.append(main(args(inp, tmp_path), OpenAIBatches(fake.client())))
+        return real_submit(requests, tag)
+
+    provider.submit = submit_while_another_run_starts  # type: ignore[method-assign]
+    assert main(args(inp, tmp_path), provider) == 3
+
+    assert overlapping == [3]
+    assert "another run is working on this job" in capsys.readouterr().err
+    assert len(fake.batches) == 1
+    fake.finish()
+    assert main(args(inp, tmp_path), OpenAIBatches(fake.client())) == 0

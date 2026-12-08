@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A run takes an exclusive lock on the job, so overlapping runs (cron) cannot send the same
+  requests twice; the second exits 3.
+- A request too large for any batch is refused before the state file or any batch is created.
+- OpenAI batch files are written as compact UTF-8, the way they are measured, so non-Latin
+  text no longer pushes a file over the 200 MB cap.
+
 ## 0.1.0
 
 - `llm-batch run`: submit a JSONL of requests to the Anthropic Message Batches API or the OpenAI

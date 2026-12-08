@@ -42,8 +42,12 @@ own response body or the reason it failed:
   dies in between, the next run looks for the batch: OpenAI batches carry a tag in their
   metadata and are found and adopted. Anthropic batches have nothing to search by, so the run
   stops and asks you to check the console, then rerun with `--resubmit-unknown`.
+- **Overlapping runs.** A run holds a lock on the job (an OS lock on `<state>.lock`, released
+  even if the process dies), so a cron run that starts while another is still going exits 3
+  without sending anything. `status` does not take the lock.
 - **Provider limits.** Requests are split into batches under each provider's request and size
-  caps (Anthropic 100,000 requests or 256 MB, OpenAI 50,000 or 200 MB), with some headroom.
+  caps (Anthropic 100,000 requests or 256 MB, OpenAI 50,000 or 200 MB), with some headroom. A
+  request too large for any batch is refused before anything is sent.
 - **Edited inputs.** A state file belongs to one input: a request whose body changed, or one
   that disappeared, is an error, because its result belongs to the old body. New requests
   appended to the file are picked up on the next run.
@@ -55,13 +59,13 @@ own response body or the reason it failed:
 of the requests that succeeded.
 
 Exit codes: 0 done and all succeeded, 1 done with failures, 2 bad input or a refused batch,
-3 still running, 4 the provider did not answer (rerun to continue).
+3 still running (or another run holds the job), 4 the provider did not answer (rerun to continue).
 
 ## Development
 
 ```bash
 uv sync
-uv run pytest        # 47 tests, 100% coverage
+uv run pytest        # 50 tests, 100% coverage
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 

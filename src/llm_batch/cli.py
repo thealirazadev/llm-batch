@@ -16,7 +16,7 @@ import openai
 from llm_batch import requests
 from llm_batch.providers import AnthropicBatches, OpenAIBatches, Provider, SubmitRejected
 from llm_batch.runner import LostBatchError, run
-from llm_batch.store import Store
+from llm_batch.store import JobBusy, Store, exclusive
 
 EXIT_FAILURES = 1
 EXIT_USAGE = 2
@@ -68,6 +68,15 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
 
+    try:
+        with exclusive(args.state):
+            return _run(args, items, provider)
+    except JobBusy as exc:
+        print(f"error: {exc}; try again once it exits", file=sys.stderr)
+        return EXIT_RUNNING
+
+
+def _run(args: argparse.Namespace, items: list[requests.Request], provider: Provider) -> int:
     store = Store(args.state)
     try:
         store.bind(provider.name, items)

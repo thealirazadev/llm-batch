@@ -44,3 +44,11 @@ Results are keyed by request id, so a request whose body changed after it was se
 answer to a question it no longer asks. Each body is stored as a digest; a changed body or a
 missing request is refused. Appending requests is allowed, because it cannot invalidate anything
 already sent.
+
+## 7. One run at a time, by an OS lock
+
+Two runs on one state file would each see the other's reserved requests as an interrupted
+submission, release them and send them again. A run therefore takes an exclusive lock on a file
+next to the state file and gives up at once (exit 3) if another run holds it. An OS lock rather
+than a row in the database, because the OS drops it when the process dies, so a crashed run
+never leaves the job locked. Reading counts with `status` takes no lock.

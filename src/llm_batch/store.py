@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 from llm_batch.requests import InputError, Request
 
@@ -48,6 +49,49 @@ class Outcome:
     kind: Kind
     response: dict[str, Any] | None = None
     error: str | None = None
+
+
+class JobBusy(RuntimeError):
+    """Another run holds the job's lock."""
+
+
+@contextmanager
+def exclusive(path: Path) -> Iterator[None]:
+    """Hold the job's lock for one run, so overlapping runs cannot send the same requests twice.
+
+    The lock is an OS lock on a file next to the state file, so it goes away with the process
+    that held it, even after a crash. Reading the state (``status``) does not take it.
+    """
+    with path.with_name(path.name + ".lock").open("a+b") as handle:
+        try:
+            _lock(handle)
+        except OSError:
+            raise JobBusy(f"another run is working on this job ({path})") from None
+        try:
+            yield
+        finally:
+            _unlock(handle)
+
+
+if sys.platform == "win32":  # pragma: no cover
+    import msvcrt
+
+    def _lock(handle: IO[bytes]) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+    def _unlock(handle: IO[bytes]) -> None:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock(handle: IO[bytes]) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(handle: IO[bytes]) -> None:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 class Store:
