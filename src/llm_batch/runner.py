@@ -24,25 +24,35 @@ def step(
     max_attempts: int,
     resubmit_unknown: bool = False,
     max_queued_tokens: int | None = None,
+    delete_files: bool = True,
+    on_undeleted: Callable[[list[str]], None] = lambda file_ids: None,
 ) -> None:
     """One pass. ``max_queued_tokens`` caps the estimated input tokens this job keeps queued
-    per model, where the provider limits them (None for no cap)."""
+    per model, where the provider limits them (None for no cap). With ``delete_files``, files a
+    batch stored with the provider are deleted once its outcomes are committed; any that could
+    not be are passed to ``on_undeleted``."""
+
+    def clean(file_ids: tuple[str, ...]) -> None:
+        if delete_files and file_ids and (kept := provider.delete(file_ids)):
+            on_undeleted(kept)
+
     _recover(store, provider, resubmit_unknown)
     for batch_id in store.open_batches():
         settled = provider.check(batch_id)
         if settled is None:
             continue
-        if settled.over_token_limit and _split(store, provider, batch_id):
-            continue
-        store.settle(batch_id, settled.outcomes, settled.unreported, max_attempts)
+        if not (settled.over_token_limit and _split(store, provider, batch_id)):
+            store.settle(batch_id, settled.outcomes, settled.unreported, max_attempts)
+        clean(settled.files)
     budget = max_queued_tokens if provider.limits_queued_tokens else None
     for group in _groups(store, provider, budget):
         tag = new_tag()
         store.reserve([r.id for r in group], tag)
         try:
             batch_id = provider.submit(group, tag)
-        except SubmitRejected:
+        except SubmitRejected as exc:
             store.release(tag)
+            clean(exc.files)
             raise
         store.submitted(tag, batch_id)
 
@@ -56,12 +66,22 @@ def run(
     poll_seconds: float,
     resubmit_unknown: bool = False,
     max_queued_tokens: int | None = None,
+    delete_files: bool = True,
     sleep: Callable[[float], None] = time.sleep,
     on_progress: Callable[[dict[str, int]], None] = lambda counts: None,
+    on_undeleted: Callable[[list[str]], None] = lambda file_ids: None,
 ) -> bool:
     """Step until the job is done, or once when not waiting. Returns whether it is done."""
     while True:
-        step(store, provider, max_attempts, resubmit_unknown, max_queued_tokens)
+        step(
+            store,
+            provider,
+            max_attempts,
+            resubmit_unknown,
+            max_queued_tokens,
+            delete_files,
+            on_undeleted,
+        )
         on_progress(store.counts())
         if store.done() or not wait:
             return store.done()

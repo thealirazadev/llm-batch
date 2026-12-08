@@ -292,7 +292,7 @@ def queued_tokens(*ids: str) -> int:
 
 
 def batch_ids(fake: FakeOpenAI, batch_id: str) -> list[str]:
-    lines = fake.files[fake.batches[batch_id]["input_file_id"]].decode().splitlines()
+    lines = fake.uploads[fake.batches[batch_id]["input_file_id"]].decode().splitlines()
     return [json.loads(line)["custom_id"] for line in lines]
 
 
@@ -382,3 +382,100 @@ def test_the_token_budget_must_not_be_negative(
     with pytest.raises(SystemExit) as exit_:
         main(args(inp, tmp_path, "--max-queued-tokens", "-1"), OpenAIBatches(FakeOpenAI().client()))
     assert exit_.value.code == 2
+
+
+def test_batch_files_are_deleted_once_the_results_are_recorded(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    def behavior(custom_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        if custom_id == "a":
+            return openai_ok(custom_id, body)
+        return openai_http(custom_id, 400, "invalid_value")
+
+    fake = FakeOpenAI(behavior)
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a", "b"))
+    main(args(inp, tmp_path), provider)
+    assert len(fake.files) == 1
+    fake.finish()
+    assert {"output_file_id", "error_file_id"} <= set(fake.batches["batch_1"])
+
+    assert main(args(inp, tmp_path), provider) == 1
+
+    assert fake.files == {}
+    assert [r["status"] for r in read_results(tmp_path / "out.jsonl")] == ["succeeded", "failed"]
+
+
+def test_keep_files_leaves_batch_files_in_place(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+    main(args(inp, tmp_path, "--keep-files"), provider)
+    fake.finish()
+
+    assert main(args(inp, tmp_path, "--keep-files"), provider) == 0
+
+    assert len(fake.files) == 2  # input and output
+
+
+def test_the_input_file_of_a_rejected_batch_is_deleted(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.batch_errors = [{"code": "invalid_json_line", "message": "bad", "line": 1}]
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+    main(args(inp, tmp_path), provider)
+    fake.finish("failed")
+
+    assert main(args(inp, tmp_path), provider) == 1
+
+    assert fake.files == {}
+
+
+def test_the_upload_behind_a_refused_create_is_deleted(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.create_status = 400
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), OpenAIBatches(fake.client())) == 2
+
+    assert fake.files == {}
+
+
+def test_a_file_that_cannot_be_deleted_is_reported_without_failing_the_job(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+    main(args(inp, tmp_path), provider)
+    fake.finish()
+    fake.delete_status = 500
+
+    assert main(args(inp, tmp_path), provider) == 0
+
+    err = capsys.readouterr().err
+    assert "could not delete OpenAI file file-1" in err
+    assert "file-out-batch_1" in err
+    assert len(fake.files) == 2
+
+
+def test_a_file_already_deleted_by_hand_is_not_reported(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+    main(args(inp, tmp_path), provider)
+    del fake.files["file-1"]
+    fake.finish()
+
+    assert main(args(inp, tmp_path), provider) == 0
+
+    assert "warning" not in capsys.readouterr().err
+    assert fake.files == {}

@@ -53,6 +53,12 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
         f"caps each batch (default {DEFAULT_QUEUED_TOKENS:,}; 0 for no cap)",
     )
     run_cmd.add_argument(
+        "--keep-files",
+        action="store_true",
+        help="OpenAI: keep each batch's uploaded input file and its result files "
+        "(by default they are deleted once the results are saved in the state file)",
+    )
+    run_cmd.add_argument(
         "--resubmit-unknown",
         action="store_true",
         help="resend requests whose batch creation was interrupted and cannot be confirmed",
@@ -101,7 +107,9 @@ def _run(args: argparse.Namespace, items: list[requests.Request], provider: Prov
             poll_seconds=args.poll_seconds,
             resubmit_unknown=args.resubmit_unknown,
             max_queued_tokens=args.max_queued_tokens or None,
+            delete_files=not args.keep_files,
             on_progress=_print_counts,
+            on_undeleted=_print_undeleted,
         )
         if not done:
             return EXIT_RUNNING
@@ -120,6 +128,15 @@ def _run(args: argparse.Namespace, items: list[requests.Request], provider: Prov
 def _print_counts(counts: dict[str, int]) -> None:
     order = ("succeeded", "failed", "submitted", "submitting", "pending")
     print(", ".join(f"{counts[k]} {k}" for k in order if counts.get(k)), file=sys.stderr)
+
+
+def _print_undeleted(file_ids: list[str]) -> None:
+    for file_id in file_ids:
+        print(
+            f"warning: could not delete OpenAI file {file_id}; its results are saved, so it "
+            "can be deleted from the OpenAI dashboard",
+            file=sys.stderr,
+        )
 
 
 def _write(path: Path, store: Store) -> None:

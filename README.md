@@ -60,6 +60,12 @@ own response body or the reason it failed:
   job halves its budget for that model (kept in the state file) and sends the batch again in
   smaller pieces without counting an attempt; a batch of one request that is refused counts
   as an attempt, so a limit that never clears ends in failure rather than a loop.
+- **OpenAI file storage.** An OpenAI batch is sent as an uploaded file, and its results come
+  back as files, all kept in your organization's storage until deleted. Once a batch's results
+  are saved in the state file, the run deletes its input, output and error files (and the
+  upload behind a batch OpenAI refused to create). **Pass `--keep-files` to keep them**, for
+  example to inspect them in the dashboard. A file that cannot be deleted is reported as a
+  warning and does not fail the job; the results are already saved.
 - **Edited inputs.** A state file belongs to one input: a request whose body changed, or one
   that disappeared, is an error, because its result belongs to the old body. New requests
   appended to the file are picked up on the next run.
@@ -78,7 +84,7 @@ Exit codes: 0 done and all succeeded, 1 done with failures, 2 bad input or a ref
 
 ```bash
 uv sync
-uv run pytest        # 56 tests, 100% coverage
+uv run pytest        # 68 tests, 100% coverage
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 

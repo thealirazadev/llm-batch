@@ -128,10 +128,12 @@ class FakeOpenAI:
     def __init__(self, behavior: Behavior = openai_ok) -> None:
         self.behavior = behavior
         self.files: dict[str, bytes] = {}
+        self.uploads: dict[str, bytes] = {}  # every uploaded file, deleted or not
         self.batches: dict[str, dict[str, Any]] = {}
         self.create_status: int | None = None
         self.final_status = "completed"
         self.batch_errors: list[dict[str, Any]] = []
+        self.delete_status: int | None = None  # set to fail every file delete with this status
 
     def client(self) -> openai.OpenAI:
         transport = httpx2.MockTransport(self.handle)
@@ -146,7 +148,7 @@ class FakeOpenAI:
             batch["status"] = status or self.final_status
             if batch["status"] == "failed":
                 continue
-            lines = self.files[batch["input_file_id"]].decode().splitlines()
+            lines = self.uploads[batch["input_file_id"]].decode().splitlines()
             results = [
                 r
                 for line in lines
@@ -163,11 +165,11 @@ class FakeOpenAI:
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
         if request.method == "POST" and path == "/v1/files":
-            file_id = f"file-{len(self.files) + 1}"
+            file_id = f"file-{len(self.uploads) + 1}"
             content = request.content
             start = content.index(b"\r\n\r\n", content.index(b'name="file"')) + 4
             end = content.index(b"\r\n--", start)
-            self.files[file_id] = content[start:end]
+            self.files[file_id] = self.uploads[file_id] = content[start:end]
             return httpx2.Response(
                 200,
                 json={
@@ -180,6 +182,13 @@ class FakeOpenAI:
                     "status": "processed",
                 },
             )
+        if request.method == "DELETE" and path.startswith("/v1/files/"):
+            file_id = path.split("/")[3]
+            if self.delete_status is not None or file_id not in self.files:
+                status = self.delete_status or 404
+                return httpx2.Response(status, json={"error": {"message": "no", "code": None}})
+            del self.files[file_id]
+            return httpx2.Response(200, json={"id": file_id, "object": "file", "deleted": True})
         if request.method == "POST" and path == "/v1/batches":
             if self.create_status is not None:
                 status, self.create_status = self.create_status, None

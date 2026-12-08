@@ -236,3 +236,7 @@ def test_a_request_too_large_for_any_batch_is_refused_before_anything_is_sent(
     assert "'big' alone is larger than one batch allows" in capsys.readouterr().err
     assert fake.batches == {}
     assert not (tmp_path / "job.db").exists()
+
+
+def test_anthropic_batches_store_no_files_to_delete() -> None:
+    assert AnthropicBatches(FakeAnthropic().client()).delete(["x"]) == []

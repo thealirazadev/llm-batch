@@ -70,3 +70,13 @@ the job's budget for that model drops to half the refused batch, recorded in the
 and its requests go back without counting the attempt, so the next pass sends smaller
 batches. Each such split at least halves the budget, so it happens a bounded number of times;
 a refused batch of one request is a normal retry and counts toward `--max-attempts`.
+
+## 9. OpenAI batch files are deleted once their results are saved
+
+OpenAI keeps every uploaded batch input file and every output and error file until it is
+deleted, so a job that runs from cron leaves a growing pile behind. The run deletes a batch's
+files after the batch's outcomes are committed to the state file, never before: a crash in
+between leaves a file behind, never a result lost. Deleting is the default because the state
+file holds everything the files did; `--keep-files` keeps them. Deletion is best effort: a file
+already gone counts as deleted, and any other failure is printed as a warning without failing
+the job, since the batch is already settled and a retry has nothing to hang on.

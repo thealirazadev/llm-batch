@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- OpenAI batch input, output and error files are deleted once the batch's results are saved
+  in the state file, and so is the upload behind a refused batch. Pass `--keep-files` to keep
+  them. Before, every file stayed in the organization's storage.
 - OpenAI jobs keep at most `--max-queued-tokens` (default 1,000,000, `0` for no cap) estimated
   input tokens queued per model, sizing batches to fit and sending the rest as earlier
   batches finish. A batch refused for OpenAI's enqueued-token limit is split in half without

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
@@ -20,6 +21,10 @@ TAG_KEY = "llm_batch_tag"
 
 class SubmitRejected(Exception):
     """The provider refused the batch outright (a 4xx), so it certainly does not exist."""
+
+    def __init__(self, message: str, files: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.files = tuple(files)  # uploads made for the batch, now of no use
 
 
 def new_tag() -> str:
@@ -37,6 +42,8 @@ class Settled:
     )
     # The whole batch was refused because it would pass the provider's queued-token limit.
     over_token_limit: bool = False
+    # Files stored with the provider for this batch, safe to delete once the outcomes are saved.
+    files: tuple[str, ...] = ()
 
 
 class Provider(Protocol):
@@ -54,6 +61,9 @@ class Provider(Protocol):
     def submit(self, requests: list[Request], tag: str) -> str: ...
     def find(self, tag: str) -> str | None: ...
     def check(self, batch_id: str) -> Settled | None: ...
+    def delete(self, file_ids: Sequence[str]) -> list[str]:
+        """Delete stored files; returns the ones that could not be deleted."""
+        ...
 
 
 # Errors that will happen again on resend. Everything else (rate limits, overload, server
@@ -108,6 +118,9 @@ class AnthropicBatches:
 
     def find(self, tag: str) -> str | None:
         return None
+
+    def delete(self, file_ids: Sequence[str]) -> list[str]:
+        return []  # results come back inline, so a batch never stores files
 
     def check(self, batch_id: str) -> Settled | None:
         if self.client.messages.batches.retrieve(batch_id).processing_status != "ended":
@@ -174,7 +187,7 @@ class OpenAIBatches:
             )
         except openai.APIStatusError as exc:
             if exc.status_code < 500:
-                raise SubmitRejected(str(exc)) from exc
+                raise SubmitRejected(str(exc), files=[upload.id]) from exc
             raise
         return batch.id
 
@@ -192,6 +205,9 @@ class OpenAIBatches:
         batch = self.client.batches.retrieve(batch_id)
         if batch.status in OPENAI_RUNNING:
             return None
+        files = tuple(
+            f for f in (batch.input_file_id, batch.output_file_id, batch.error_file_id) if f
+        )
         if batch.status == "failed":
             errors = batch.errors.data if batch.errors and batch.errors.data else []
             first = errors[0] if errors else None
@@ -200,7 +216,7 @@ class OpenAIBatches:
             # batch may fit under it.
             over = bool(first and first.code == "token_limit_exceeded")
             kind: Kind = "retry" if over else "failed"
-            return Settled({}, Outcome(kind, error=f"batch rejected: {reason}"), over)
+            return Settled({}, Outcome(kind, error=f"batch rejected: {reason}"), over, files)
         outcomes: dict[str, Outcome] = {}
         for file_id in (batch.output_file_id, batch.error_file_id):
             if file_id:
@@ -208,7 +224,18 @@ class OpenAIBatches:
                     if line.strip():
                         data = json.loads(line)
                         outcomes[data["custom_id"]] = _openai_outcome(data)
-        return Settled(outcomes)
+        return Settled(outcomes, files=files)
+
+    def delete(self, file_ids: Sequence[str]) -> list[str]:
+        kept: list[str] = []
+        for file_id in file_ids:
+            try:
+                self.client.files.delete(file_id)
+            except openai.NotFoundError:
+                pass  # already gone
+            except openai.APIError:
+                kept.append(file_id)
+        return kept
 
 
 def _endpoint(request: Request) -> str:
