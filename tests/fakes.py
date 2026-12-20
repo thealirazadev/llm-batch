@@ -131,6 +131,7 @@ class FakeOpenAI:
         self.uploads: dict[str, bytes] = {}  # every uploaded file, deleted or not
         self.batches: dict[str, dict[str, Any]] = {}
         self.create_status: int | None = None
+        self.upload_status: int | None = None  # set to fail the next file upload
         self.final_status = "completed"
         self.batch_errors: list[dict[str, Any]] = []
         self.delete_status: int | None = None  # set to fail every file delete with this status
@@ -165,6 +166,9 @@ class FakeOpenAI:
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
         if request.method == "POST" and path == "/v1/files":
+            if self.upload_status is not None:
+                status, self.upload_status = self.upload_status, None
+                return httpx2.Response(status, json={"error": {"message": "no", "code": None}})
             file_id = f"file-{len(self.uploads) + 1}"
             content = request.content
             start = content.index(b"\r\n\r\n", content.index(b'name="file"')) + 4

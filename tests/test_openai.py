@@ -186,6 +186,37 @@ def test_a_refused_create_leaves_the_job_ready_to_rerun(
     assert len(fake.batches) == 1
 
 
+def test_a_refused_upload_releases_its_requests_like_a_refused_create(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A wrong API key fails here, at the upload: no batch can exist, so nothing is left
+    # reserved and the run reports bad input rather than a provider that did not answer.
+    fake = FakeOpenAI()
+    fake.upload_status = 401
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 2
+    assert "did not answer" not in capsys.readouterr().err
+    assert fake.uploads == {}
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
+def test_a_server_error_on_upload_is_left_for_the_next_run_to_look_up(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.upload_status = 500
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 4
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
 def test_a_server_error_on_create_is_left_for_the_next_run_to_look_up(
     tmp_path: Path, write_requests: WriteRequests
 ) -> None:

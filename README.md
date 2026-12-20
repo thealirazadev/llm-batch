@@ -84,7 +84,7 @@ Exit codes: 0 done and all succeeded, 1 done with failures, 2 bad input or a ref
 
 ```bash
 uv sync
-uv run pytest        # 68 tests, 100% coverage
+uv run pytest        # 70 tests, 100% coverage
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
