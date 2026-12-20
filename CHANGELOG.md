@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An OpenAI batch file upload refused with a 4xx (a wrong API key, a file OpenAI will not
+  take) releases its requests and exits 2, like a refused create. Before, it exited 4 as if
+  OpenAI had not answered, and left the requests reserved for the next run to look up.
 - OpenAI batch input, output and error files are deleted once the batch's results are saved
   in the state file, and so is the upload behind a refused batch. Pass `--keep-files` to keep
   them. Before, every file stayed in the organization's storage.

@@ -14,7 +14,8 @@ after the provider accepted it leaves a paid batch behind, and a retry creates a
 requests are first marked `submitting` under a fresh tag, then the batch is created with the
 SDK's own retries switched off, then the batch id is recorded. A run that finds `submitting`
 rows looks for the tagged batch before doing anything else. A 4xx on create proves no batch
-exists, so those requests are released straight away; a 5xx or a dropped connection does not.
+exists, and so does a 4xx on the OpenAI file upload that comes before it, so those requests
+are released straight away; a 5xx or a dropped connection does not.
 
 ## 3. Lost batches are found on OpenAI and confirmed by hand on Anthropic
 

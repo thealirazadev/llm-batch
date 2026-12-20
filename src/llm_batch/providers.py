@@ -175,9 +175,15 @@ class OpenAIBatches:
             + "\n"
             for r in requests
         )
-        upload = self.client.files.create(
-            file=(f"{tag}.jsonl", lines.encode(), "application/jsonl"), purpose="batch"
-        )
+        try:
+            upload = self.client.files.create(
+                file=(f"{tag}.jsonl", lines.encode(), "application/jsonl"), purpose="batch"
+            )
+        except openai.APIStatusError as exc:
+            # A refused upload (a bad key, a file OpenAI will not take) means no batch was made.
+            if exc.status_code < 500:
+                raise SubmitRejected(str(exc)) from exc
+            raise
         try:
             batch = self.client.with_options(max_retries=0).batches.create(
                 input_file_id=upload.id,

@@ -186,6 +186,37 @@ def test_a_refused_create_leaves_the_job_ready_to_rerun(
     assert len(fake.batches) == 1
 
 
+def test_a_refused_upload_releases_its_requests_like_a_refused_create(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A wrong API key fails here, at the upload: no batch can exist, so nothing is left
+    # reserved and the run reports bad input rather than a provider that did not answer.
+    fake = FakeOpenAI()
+    fake.upload_status = 401
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 2
+    assert "did not answer" not in capsys.readouterr().err
+    assert fake.uploads == {}
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
+def test_a_server_error_on_upload_is_left_for_the_next_run_to_look_up(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.upload_status = 500
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 4
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
 def test_a_server_error_on_create_is_left_for_the_next_run_to_look_up(
     tmp_path: Path, write_requests: WriteRequests
 ) -> None:
@@ -216,11 +247,17 @@ def test_the_search_for_a_lost_batch_stops_at_batches_older_than_the_reservation
 ) -> None:
     fake = FakeOpenAI()
     provider = OpenAIBatches(fake.client())
-    old = {"status": "completed", "input_file_id": "f", "endpoint": "/v1/chat/completions"}
-    fake.batches["batch_old"] = old | {"metadata": {"llm_batch_tag": "x"}, "created_at": 1}
-    fake.batches["batch_new"] = old | {"metadata": None, "created_at": 2_000_000_000}
+    tag = "1900000000-abc"
+    base = {"status": "completed", "input_file_id": "f", "endpoint": "/v1/chat/completions"}
+    # Listed newest first: new, then old, then a batch with the tag that the search must not
+    # reach, since an older batch than the hour before the tag already ended it.
+    fake.batches["batch_tagged"] = base | {"metadata": {"llm_batch_tag": tag}, "created_at": 1}
+    fake.batches["batch_old"] = base | {"metadata": None, "created_at": 2}
+    fake.batches["batch_new"] = base | {"metadata": None, "created_at": 2_000_000_000}
 
-    assert provider.find("1900000000-abc") is None
+    assert provider.find(tag) is None
+    del fake.batches["batch_old"]
+    assert provider.find(tag) == "batch_tagged"
 
 
 def test_a_batch_file_of_non_latin_text_stays_under_the_byte_limit(
