@@ -229,10 +229,13 @@ class OpenAIBatches:
         outcomes: dict[str, Outcome] = {}
         for file_id in (batch.output_file_id, batch.error_file_id):
             if file_id:
-                for line in self.client.files.content(file_id).text.splitlines():
-                    if line.strip():
-                        data = json.loads(line)
-                        outcomes[data["custom_id"]] = _openai_outcome(data)
+                # Streamed line by line: a 50,000-request output file runs to hundreds of MB,
+                # and reading it whole held it in memory two or three times over.
+                with self.client.files.with_streaming_response.content(file_id) as content:
+                    for line in content.iter_lines():
+                        if line.strip():
+                            data = json.loads(line)
+                            outcomes[data["custom_id"]] = _openai_outcome(data)
         return Settled(outcomes, files=files)
 
     def delete(self, file_ids: Sequence[str]) -> list[str]:

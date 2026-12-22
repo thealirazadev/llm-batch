@@ -160,7 +160,9 @@ class FakeOpenAI:
             for kind, rows in (("output_file_id", ok), ("error_file_id", bad)):
                 if rows:
                     file_id = f"file-{kind[:3]}-{batch_id}"
-                    self.files[file_id] = "".join(json.dumps(r) + "\n" for r in rows).encode()
+                    # Raw UTF-8, as OpenAI writes it, so decoding is exercised.
+                    lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+                    self.files[file_id] = lines.encode()
                     batch[kind] = file_id
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:

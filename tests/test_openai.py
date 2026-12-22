@@ -533,3 +533,23 @@ def test_a_file_already_deleted_by_hand_is_not_reported(
 
     assert "warning" not in capsys.readouterr().err
     assert fake.files == {}
+
+
+def test_results_with_non_latin_text_come_back_intact(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    def answer(custom_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        result = openai_ok(custom_id, body)
+        result["response"]["body"]["choices"][0]["message"]["content"] = "日本語の答え, ünïcødé"
+        return result
+
+    fake = FakeOpenAI(answer)
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a", "b"))
+
+    assert main(args(inp, tmp_path), provider) == 3
+    fake.finish()
+    assert main(args(inp, tmp_path), provider) == 0
+    results = read_results(tmp_path / "out.jsonl")
+    contents = [r["response"]["choices"][0]["message"]["content"] for r in results]
+    assert contents == ["日本語の答え, ünïcødé"] * 2
