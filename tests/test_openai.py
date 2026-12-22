@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 
 from llm_batch.cli import main
@@ -243,8 +245,39 @@ def test_a_server_error_on_create_is_left_for_the_next_run_to_look_up(
     inp = write_requests(chat("a"))
 
     assert main(args(inp, tmp_path), provider) == 4
+    orphan = next(iter(fake.uploads))
+    assert orphan in fake.files
     assert main(args(inp, tmp_path), provider) == 3
     assert len(fake.batches) == 1
+    # The upload behind the batch that was never created is deleted when its requests are
+    # released; the new batch's own upload stays until its results are saved.
+    assert orphan not in fake.files
+    assert fake.batches["batch_1"]["input_file_id"] in fake.files
+
+
+def test_an_orphaned_upload_is_kept_with_keep_files(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.create_status = 500
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 4
+    assert main(args(inp, tmp_path, "--keep-files"), provider) == 3
+    assert len(fake.files) == 2
+
+
+def test_the_upload_search_stops_at_files_older_than_the_tag() -> None:
+    fake = FakeOpenAI()
+    provider = OpenAIBatches(fake.client())
+    tag = f"{int(time.time())}-abc"
+    for name in (tag, "other", tag):
+        fake.client().files.create(file=(f"{name}.jsonl", b"{}\n"), purpose="batch")
+    first, _, last = fake.uploads
+    fake.upload_times[first] = 1_000_000_000  # far older than any upload for this tag
+
+    assert provider.uploads(tag) == [last]
 
 
 def test_a_rerun_while_the_batch_runs_sends_nothing(
@@ -553,3 +586,24 @@ def test_results_with_non_latin_text_come_back_intact(
     results = read_results(tmp_path / "out.jsonl")
     contents = [r["response"]["choices"][0]["message"]["content"] for r in results]
     assert contents == ["日本語の答え, ünïcødé"] * 2
+
+
+def test_a_failed_upload_search_does_not_stop_the_run(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeOpenAI()
+    fake.create_status = 500
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+    assert main(args(inp, tmp_path), provider) == 4
+
+    handle = fake.handle
+
+    def no_listing(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET" and request.url.path == "/v1/files":
+            return httpx2.Response(503, json={"error": {"message": "down", "code": None}})
+        return handle(request)
+
+    fake.handle = no_listing  # type: ignore[method-assign]
+    assert main(args(inp, tmp_path), OpenAIBatches(fake.client())) == 3
+    assert len(fake.batches) == 1

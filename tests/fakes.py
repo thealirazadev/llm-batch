@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -129,6 +130,8 @@ class FakeOpenAI:
         self.behavior = behavior
         self.files: dict[str, bytes] = {}
         self.uploads: dict[str, bytes] = {}  # every uploaded file, deleted or not
+        self.upload_names: dict[str, str] = {}
+        self.upload_times: dict[str, int] = {}
         self.batches: dict[str, dict[str, Any]] = {}
         self.create_status: int | None = None
         self.upload_status: int | None = None  # set to fail the next file upload
@@ -176,6 +179,9 @@ class FakeOpenAI:
             start = content.index(b"\r\n\r\n", content.index(b'name="file"')) + 4
             end = content.index(b"\r\n--", start)
             self.files[file_id] = self.uploads[file_id] = content[start:end]
+            name = re.search(rb'name="file"; filename="([^"]+)"', content)
+            self.upload_names[file_id] = name.group(1).decode() if name else "upload.jsonl"
+            self.upload_times[file_id] = int(time.time())
             return httpx2.Response(
                 200,
                 json={
@@ -188,6 +194,21 @@ class FakeOpenAI:
                     "status": "processed",
                 },
             )
+        if request.method == "GET" and path == "/v1/files":
+            listed = [
+                {
+                    "id": file_id,
+                    "object": "file",
+                    "bytes": len(self.files[file_id]),
+                    "created_at": self.upload_times[file_id],
+                    "filename": self.upload_names[file_id],
+                    "purpose": "batch",
+                    "status": "processed",
+                }
+                for file_id in reversed(self.uploads)
+                if file_id in self.files
+            ]
+            return httpx2.Response(200, json={"object": "list", "data": listed, "has_more": False})
         if request.method == "DELETE" and path.startswith("/v1/files/"):
             file_id = path.split("/")[3]
             if self.delete_status is not None or file_id not in self.files:

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The upload behind an OpenAI batch whose creation failed with a 5xx or a dropped connection
+  is deleted once the next run finds no such batch and releases its requests (unless
+  `--keep-files`). Before, that input file, up to 190 MB, stayed in the organization's storage.
 - `run` refuses an `--out` that is the input file or the state file; once the job finished,
   the results replaced it, which lost the input or the whole job. A `--state` (for `run` or
   `status`) that is not a SQLite file is reported as exit 2 instead of a traceback, and a

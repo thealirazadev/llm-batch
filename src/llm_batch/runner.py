@@ -39,7 +39,7 @@ def step(
         if delete_files and file_ids and (kept := provider.delete(file_ids)):
             on_undeleted(kept)
 
-    _recover(store, provider, resubmit_unknown)
+    _recover(store, provider, resubmit_unknown, clean)
     for batch_id in store.open_batches():
         settled = provider.check(batch_id)
         if settled is None:
@@ -152,13 +152,19 @@ def _split(store: Store, provider: Provider, batch_id: str) -> bool:
     return True
 
 
-def _recover(store: Store, provider: Provider, resubmit_unknown: bool) -> None:
+def _recover(
+    store: Store,
+    provider: Provider,
+    resubmit_unknown: bool,
+    clean: Callable[[tuple[str, ...]], None],
+) -> None:
     for tag in store.submitting_tags():
         batch_id = provider.find(tag)
         if batch_id is not None:
             store.submitted(tag, batch_id)
         elif provider.finds_lost_batches or resubmit_unknown:
             store.release(tag)
+            clean(tuple(provider.uploads(tag)))
         else:
             raise LostBatchError(
                 f"a previous run stopped while creating a {provider.name} batch, and "

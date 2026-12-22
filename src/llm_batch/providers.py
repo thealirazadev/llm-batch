@@ -63,6 +63,10 @@ class Provider(Protocol):
     def validate(self, requests: list[Request]) -> None: ...
     def submit(self, requests: list[Request], tag: str) -> str: ...
     def find(self, tag: str) -> str | None: ...
+    def uploads(self, tag: str) -> list[str]:
+        """Files uploaded for a tagged batch that was never created, to delete on release."""
+        ...
+
     def check(self, batch_id: str) -> Settled | None: ...
     def delete(self, file_ids: Sequence[str]) -> list[str]:
         """Delete stored files; returns the ones that could not be deleted."""
@@ -121,6 +125,9 @@ class AnthropicBatches:
 
     def find(self, tag: str) -> str | None:
         return None
+
+    def uploads(self, tag: str) -> list[str]:
+        return []  # requests go inline with the create call
 
     def delete(self, file_ids: Sequence[str]) -> list[str]:
         return []  # results come back inline, so a batch never stores files
@@ -209,6 +216,21 @@ class OpenAIBatches:
             if batch.created_at < since:
                 break
         return None
+
+    def uploads(self, tag: str) -> list[str]:
+        # The upload is named after the tag. A create that failed with a 5xx or a dropped
+        # connection after it left the file behind, which nothing else would ever delete.
+        since = int(tag.split("-", 1)[0]) - 3600
+        found: list[str] = []
+        try:
+            for upload in self.client.files.list(purpose="batch", order="desc", limit=100):
+                if upload.created_at < since:
+                    break
+                if upload.filename == f"{tag}.jsonl":
+                    found.append(upload.id)
+        except openai.APIError:
+            pass  # cleanup only: the requests are already released, so the run goes on
+        return found
 
     def check(self, batch_id: str) -> Settled | None:
         batch = self.client.batches.retrieve(batch_id)
