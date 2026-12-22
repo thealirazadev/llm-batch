@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import sqlite3
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -70,8 +72,11 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
     args = parser.parse_args(argv)
     if args.command == "status":
         return _status(args.state)
-    if args.max_attempts < 1 or args.poll_seconds <= 0:
-        parser.error("--max-attempts must be at least 1 and --poll-seconds above 0")
+    if args.max_attempts < 1 or not (0 < args.poll_seconds < math.inf):
+        parser.error("--max-attempts must be at least 1 and --poll-seconds a number above 0")
+    if _same_file(args.out, args.input) or _same_file(args.out, args.state):
+        # Writing results over the input or the state file would destroy the job.
+        parser.error("--out must be a different file from the input and --state")
     if args.max_queued_tokens < 0:
         parser.error("--max-queued-tokens must be 0 (no cap) or more")
 
@@ -93,6 +98,13 @@ def main(argv: Sequence[str] | None = None, provider: Provider | None = None) ->
     except JobBusy as exc:
         print(f"error: {exc}; try again once it exits", file=sys.stderr)
         return EXIT_RUNNING
+    except sqlite3.DatabaseError as exc:
+        print(f"error: {args.state} is not a usable state file ({exc})", file=sys.stderr)
+        return EXIT_USAGE
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    return a.resolve() == b.resolve()
 
 
 def _run(args: argparse.Namespace, items: list[requests.Request], provider: Provider) -> int:
@@ -161,8 +173,12 @@ def _status(path: Path) -> int:
     if not path.exists():
         print(f"error: no state file at {path}", file=sys.stderr)
         return EXIT_USAGE
-    store = Store(path)
-    counts = store.counts()
+    try:
+        store = Store(path)
+        counts = store.counts()
+    except sqlite3.DatabaseError as exc:
+        print(f"error: {path} is not a usable state file ({exc})", file=sys.stderr)
+        return EXIT_USAGE
     tokens_in = tokens_out = 0
     for line in store.results():
         usage: dict[str, Any] = (line.get("response") or {}).get("usage") or {}

@@ -97,8 +97,12 @@ else:
 class Store:
     def __init__(self, path: Path) -> None:
         self.db = sqlite3.connect(path, isolation_level=None)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript(SCHEMA)
+        try:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.executescript(SCHEMA)
+        except BaseException:
+            self.db.close()  # not a database, or not one of ours
+            raise
 
     def close(self) -> None:
         self.db.close()

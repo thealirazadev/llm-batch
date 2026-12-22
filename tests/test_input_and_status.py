@@ -166,3 +166,48 @@ def test_a_missing_api_key_is_reported_before_any_request_is_reserved(
     assert main(run_args(inp, tmp_path, provider)) == 2
     assert f"{key}_API_KEY" in capsys.readouterr().err
     assert not (tmp_path / "job.db").exists()
+
+
+def test_a_file_that_is_not_a_state_file_is_reported_not_crashed_on(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inp = write_requests([{"id": "a", "params": anthropic_params()}])
+    state = tmp_path / "notes.txt"
+    state.write_text("this is not a database\n" * 20)
+    provider = AnthropicBatches(FakeAnthropic().client())
+
+    base = ["run", str(inp), "--provider", "anthropic", "--state", str(state)]
+    assert main([*base, "--out", str(tmp_path / "out.jsonl")], provider) == 2
+    assert "not a usable state file" in capsys.readouterr().err
+    assert main(["status", "--state", str(state)]) == 2
+    assert "not a usable state file" in capsys.readouterr().err
+    assert state.read_text().startswith("this is not a database")
+
+
+@pytest.mark.parametrize("target", ["input", "state"])
+def test_results_are_never_written_over_the_input_or_the_state_file(
+    tmp_path: Path, write_requests: WriteRequests, target: str
+) -> None:
+    inp = write_requests([{"id": "a", "params": anthropic_params()}])
+    state = tmp_path / "job.db"
+    out = inp if target == "input" else state
+    before = inp.read_bytes()
+    base = ["run", str(inp), "--provider", "anthropic", "--state", str(state)]
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([*base, "--out", str(out)], AnthropicBatches(FakeAnthropic().client()))
+    assert exit_info.value.code == 2
+    assert inp.read_bytes() == before
+    assert not state.exists()
+
+
+@pytest.mark.parametrize("seconds", ["nan", "inf"])
+def test_a_poll_interval_that_is_not_a_finite_number_is_refused(
+    tmp_path: Path, write_requests: WriteRequests, seconds: str
+) -> None:
+    inp = write_requests([{"id": "a", "params": anthropic_params()}])
+    base = ["run", str(inp), "--provider", "anthropic", "--state", str(tmp_path / "j.db")]
+
+    with pytest.raises(SystemExit) as exit_info:
+        main([*base, "--out", str(tmp_path / "o.jsonl"), "--poll-seconds", seconds])
+    assert exit_info.value.code == 2

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `run` refuses an `--out` that is the input file or the state file; once the job finished,
+  the results replaced it, which lost the input or the whole job. A `--state` (for `run` or
+  `status`) that is not a SQLite file is reported as exit 2 instead of a traceback, and a
+  `--poll-seconds` of `nan` or `inf` is refused instead of crashing the first wait.
 - A batch creation refused with 429 (rate limited) leaves its requests queued for the next
   pass: a `--wait` run keeps polling and a single pass exits 3, after a warning. Before, it
   ended the run with exit 2 as if the input were bad. An OpenAI upload made for that batch is
