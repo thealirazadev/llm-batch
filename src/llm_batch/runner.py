@@ -26,11 +26,14 @@ def step(
     max_queued_tokens: int | None = None,
     delete_files: bool = True,
     on_undeleted: Callable[[list[str]], None] = lambda file_ids: None,
+    on_deferred: Callable[[str], None] = lambda reason: None,
 ) -> None:
     """One pass. ``max_queued_tokens`` caps the estimated input tokens this job keeps queued
     per model, where the provider limits them (None for no cap). With ``delete_files``, files a
     batch stored with the provider are deleted once its outcomes are committed; any that could
-    not be are passed to ``on_undeleted``."""
+    not be are passed to ``on_undeleted``. A batch creation the provider rate-limits stops this
+    pass's submissions; its requests stay pending for the next pass and ``on_deferred`` hears
+    why."""
 
     def clean(file_ids: tuple[str, ...]) -> None:
         if delete_files and file_ids and (kept := provider.delete(file_ids)):
@@ -53,7 +56,10 @@ def step(
         except SubmitRejected as exc:
             store.release(tag)
             clean(exc.files)
-            raise
+            if not exc.retry_later:
+                raise
+            on_deferred(str(exc))
+            return
         store.submitted(tag, batch_id)
 
 
@@ -70,6 +76,7 @@ def run(
     sleep: Callable[[float], None] = time.sleep,
     on_progress: Callable[[dict[str, int]], None] = lambda counts: None,
     on_undeleted: Callable[[list[str]], None] = lambda file_ids: None,
+    on_deferred: Callable[[str], None] = lambda reason: None,
 ) -> bool:
     """Step until the job is done, or once when not waiting. Returns whether it is done."""
     while True:
@@ -81,6 +88,7 @@ def run(
             max_queued_tokens,
             delete_files,
             on_undeleted,
+            on_deferred,
         )
         on_progress(store.counts())
         if store.done() or not wait:

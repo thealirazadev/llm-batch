@@ -36,7 +36,8 @@ own response body or the reason it failed:
 - **Retries that are worth it.** Rate limits, overload, server errors, expired and canceled
   requests, and requests missing from a batch's results go out again in a new batch holding only
   those requests, up to `--max-attempts` (3). Errors that would repeat (an invalid request, a
-  4xx other than 408, 409 and 429) fail at once.
+  4xx other than 408, 409 and 429) fail at once. A batch creation that is rate limited (429)
+  is not an error either: its requests wait for the next pass.
 - **Never paying twice.** Creating a batch is not idempotent, so the SDKs' automatic retries are
   off for that one call, and requests are marked as being sent before the call is made. If a run
   dies in between, the next run looks for the batch: OpenAI batches carry a tag in their
@@ -84,7 +85,7 @@ Exit codes: 0 done and all succeeded, 1 done with failures, 2 bad input or a ref
 
 ```bash
 uv sync
-uv run pytest        # 70 tests, 100% coverage
+uv run pytest        # 73 tests, 100% coverage
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 

@@ -22,9 +22,12 @@ TAG_KEY = "llm_batch_tag"
 class SubmitRejected(Exception):
     """The provider refused the batch outright (a 4xx), so it certainly does not exist."""
 
-    def __init__(self, message: str, files: Sequence[str] = ()) -> None:
+    def __init__(self, message: str, files: Sequence[str] = (), status: int = 400) -> None:
         super().__init__(message)
         self.files = tuple(files)  # uploads made for the batch, now of no use
+        # A rate limit refuses the call before any work is done, and clears with time: the
+        # requests are fine and should go out on a later pass rather than end the run.
+        self.retry_later = status == 429
 
 
 def new_tag() -> str:
@@ -112,7 +115,7 @@ class AnthropicBatches:
             )
         except anthropic.APIStatusError as exc:
             if exc.status_code < 500:
-                raise SubmitRejected(str(exc)) from exc
+                raise SubmitRejected(str(exc), status=exc.status_code) from exc
             raise
         return batch.id
 
@@ -182,7 +185,7 @@ class OpenAIBatches:
         except openai.APIStatusError as exc:
             # A refused upload (a bad key, a file OpenAI will not take) means no batch was made.
             if exc.status_code < 500:
-                raise SubmitRejected(str(exc)) from exc
+                raise SubmitRejected(str(exc), status=exc.status_code) from exc
             raise
         try:
             batch = self.client.with_options(max_retries=0).batches.create(
@@ -193,7 +196,7 @@ class OpenAIBatches:
             )
         except openai.APIStatusError as exc:
             if exc.status_code < 500:
-                raise SubmitRejected(str(exc), files=[upload.id]) from exc
+                raise SubmitRejected(str(exc), [upload.id], exc.status_code) from exc
             raise
         return batch.id
 

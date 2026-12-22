@@ -110,6 +110,7 @@ def _run(args: argparse.Namespace, items: list[requests.Request], provider: Prov
             delete_files=not args.keep_files,
             on_progress=_print_counts,
             on_undeleted=_print_undeleted,
+            on_deferred=_print_deferred,
         )
         if not done:
             return EXIT_RUNNING
@@ -128,6 +129,14 @@ def _run(args: argparse.Namespace, items: list[requests.Request], provider: Prov
 def _print_counts(counts: dict[str, int]) -> None:
     order = ("succeeded", "failed", "submitted", "submitting", "pending")
     print(", ".join(f"{counts[k]} {k}" for k in order if counts.get(k)), file=sys.stderr)
+
+
+def _print_deferred(reason: str) -> None:
+    print(
+        f"warning: batch creation was rate-limited ({reason}); the requests stay queued "
+        "for the next pass",
+        file=sys.stderr,
+    )
 
 
 def _print_undeleted(file_ids: list[str]) -> None:

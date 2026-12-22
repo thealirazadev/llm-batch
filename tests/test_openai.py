@@ -204,6 +204,23 @@ def test_a_refused_upload_releases_its_requests_like_a_refused_create(
     assert len(fake.batches) == 1
 
 
+def test_a_rate_limited_create_deletes_its_upload_and_waits_for_the_next_pass(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeOpenAI()
+    fake.create_status = 429
+    provider = OpenAIBatches(fake.client())
+    inp = write_requests(chat("a"))
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert "rate-limited" in capsys.readouterr().err
+    assert fake.batches == {}
+    assert fake.files == {}
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
 def test_a_server_error_on_upload_is_left_for_the_next_run_to_look_up(
     tmp_path: Path, write_requests: WriteRequests
 ) -> None:

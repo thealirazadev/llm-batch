@@ -206,6 +206,46 @@ def test_a_refused_create_releases_its_requests_for_the_next_run(
     assert len(fake.batches) == 1
 
 
+def test_a_rate_limited_create_waits_for_the_next_pass_instead_of_ending_the_run(
+    tmp_path: Path, write_requests: WriteRequests, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = FakeAnthropic()
+    provider = AnthropicBatches(fake.client())
+    inp = write_requests(rows("a"))
+    fake.create_status = 429  # refused before any work: no batch exists
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert "rate-limited" in capsys.readouterr().err
+    assert fake.batches == {}
+
+    assert main(args(inp, tmp_path), provider) == 3
+    assert len(fake.batches) == 1
+
+
+def test_a_waiting_run_keeps_going_after_a_rate_limited_create(
+    tmp_path: Path, write_requests: WriteRequests
+) -> None:
+    fake = FakeAnthropic()
+    provider = AnthropicBatches(fake.client())
+    fake.create_status = 429
+    deferred: list[str] = []
+    with closing(Store(tmp_path / "job.db")) as store:
+        store.bind("anthropic", load(write_requests(rows("a", "b"))))
+        done = run(
+            store,
+            provider,
+            3,
+            wait=True,
+            poll_seconds=1,
+            sleep=lambda seconds: fake.finish(),
+            on_deferred=deferred.append,
+        )
+        assert done
+        assert store.counts() == {"succeeded": 2}
+    assert len(deferred) == 1
+    assert len(fake.batches) == 1
+
+
 def test_create_is_never_retried_by_the_sdk(tmp_path: Path, write_requests: WriteRequests) -> None:
     calls: list[str] = []
 

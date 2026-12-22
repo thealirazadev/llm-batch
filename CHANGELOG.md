@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A batch creation refused with 429 (rate limited) leaves its requests queued for the next
+  pass: a `--wait` run keeps polling and a single pass exits 3, after a warning. Before, it
+  ended the run with exit 2 as if the input were bad. An OpenAI upload made for that batch is
+  deleted as for any refused batch.
 - An OpenAI batch file upload refused with a 4xx (a wrong API key, a file OpenAI will not
   take) releases its requests and exits 2, like a refused create. Before, it exited 4 as if
   OpenAI had not answered, and left the requests reserved for the next run to look up.
