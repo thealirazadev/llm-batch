@@ -15,7 +15,9 @@ requests are first marked `submitting` under a fresh tag, then the batch is crea
 SDK's own retries switched off, then the batch id is recorded. A run that finds `submitting`
 rows looks for the tagged batch before doing anything else. A 4xx on create proves no batch
 exists, and so does a 4xx on the OpenAI file upload that comes before it, so those requests
-are released straight away; a 5xx or a dropped connection does not.
+are released straight away; a 5xx or a dropped connection does not. A 429 is released the
+same way but does not end the run: the requests are sound and the limit clears with time, so
+they wait for the next pass (a `--wait` run keeps polling; a single pass exits 3).
 
 ## 3. Lost batches are found on OpenAI and confirmed by hand on Anthropic
 
